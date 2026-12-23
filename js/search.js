@@ -4,49 +4,52 @@
   'use strict';
   const node = typeof module !== 'undefined';
   const Core = node ? require('./core.js') : root.Core, NN = node ? require('./nn.js') : root.NN;
-  const HISTORY = 6000, MIN_TRADES = 40, TOP = 8;
+  const HISTORY = 6000, MIN_TRADES = 30, TOP = 8;
   const GRID = { tf: ['15m', '1h', '4h'], source: ['mix', 'nn', 'ind', 'contra'], th: [15, 30, 50], style: ['tight', 'short', 'medium', 'long', 'run'], dir: ['both', 'long', 'short'], entry: ['signal', 'limit'] };
-  const PER_TF = GRID.source.length * GRID.th.length * GRID.style.length * GRID.dir.length * GRID.entry.length;
+  const FINE = [5, 10, 15, 20, 25, 30, 40, 50, 60]; // пороги для узкого поиска, где вариантов мало
+
+  /* Сетка поиска: закреплённые настройки берутся как есть, остальные перебираются. */
+  function makeGrid(fixed = {}) {
+    const g = { ...GRID };
+    for (const key in fixed) g[key] = [fixed[key]];
+    if (g.tf.length * g.style.length * g.dir.length * g.entry.length <= 12) g.th = FINE;
+    return g;
+  }
+  const count = g => g.tf.length * g.source.length * g.th.length * g.style.length * g.dir.length * g.entry.length;
 
   /* Обучает сеть и запоминает голоса на отрезках поиска и перепроверки. */
   async function prepare(k, cancelled) {
     const ind = Core.indicators(k), model = await NN.train(k, ind, { cancelled, fractions: [0.5, 0.6] });
     if (!model) return null;
-    const from = model.testFrom, mid = Math.floor((from + k.length) / 2), values = {};
+    const from = model.testFrom, values = {};
     for (const s of GRID.source) values[s] = [];
     for (let i = from; i < k.length; i++) {
       const { votes } = Core.score(k, ind, i, model.predict(k, ind, i));
       for (const s of GRID.source) values[s][i] = Core.combine(votes, s);
     }
-    return { from, mid, atr: ind.atr, values, early: k.slice(0, mid), k };
+    return { from, atr: ind.atr, values, k };
   }
 
-  /* Итог стратегии по всем монетам равными долями. part: 'search' или 'check'. */
-  function evaluate(data, st, part) {
-    let ret = 0, hold = 0, n = 0, wins = 0, up = 0, days = 0;
-    for (const d of data) {
-      const v = d.values[st.source], k = part === 'search' ? d.early : d.k, from = part === 'search' ? d.from : d.mid;
-      const r = Core.backtest(k, i => (v[i] >= st.th ? 'buy' : v[i] <= -st.th ? 'sell' : 'wait'), from,
-        { atrAt: i => d.atr[i], style: st.style, reentry: true, limit: st.entry === 'limit', long: st.dir !== 'short', short: st.dir !== 'long' });
-      for (const t of r.trades) if (t.out != null) { n++; if (t.pnl > 0) wins++; }
-      ret += r.ret / data.length; hold += r.holdRet / data.length; if (r.ret > 0) up++;
-      days += (k[k.length - 1].t - k[from].t) / 864e5 / data.length;
-    }
-    return { n, win: n ? wins / n : 0, ret, hold, up, coins: data.length, days, month: ret / days * 30 };
+  /* Итог стратегии на общем счёте. part: 'search' — первая половина отрезка, 'check' — вторая. */
+  function evaluate(market, st, risk, part) {
+    const mid = Math.floor(market.times.length / 2), [a, b] = part === 'search' ? [0, mid] : [mid, market.times.length];
+    const r = Core.simulate(market, { ...risk, source: st.source, th: st.th, style: st.style, dir: st.dir, limit: st.entry === 'limit' }, a, b);
+    return { ...r, month: r.ret / r.days * 30 };
   }
 
-  /* Лучшие по отрезку поиска. Нужны прибыль, достаточно сделок и плюс хотя бы у половины монет. */
+  /* Лучшие по отрезку поиска. Нужны прибыль, достаточно сделок и плюс хотя бы у половины монет, которыми торговали. */
   function rank(all, goal) {
     const key = goal === 'win' ? s => s.win : s => s.month;
-    return all.filter(x => x.search.n >= MIN_TRADES && x.search.ret > 0 && x.search.up * 2 >= x.search.coins)
+    return all.filter(x => x.search.n >= MIN_TRADES && x.search.ret > 0 && x.search.up * 2 >= x.search.used)
       .sort((a, b) => key(b.search) - key(a.search)).slice(0, TOP);
   }
 
-  async function run({ klines, coins, onProgress = () => {}, cancelled = () => false, tfs = GRID.tf }) {
+  async function run({ klines, coins, onProgress = () => {}, cancelled = () => false, fixed = {}, risk = { max: 10, size: 0.1, reentry: true } }) {
     const found = { pnl: [], win: [] };
+    const grid = makeGrid(fixed), tfs = grid.tf, total = count(grid);
     const all = [], data = {}, steps = tfs.length * coins.length; let done = 0;
     for (const tf of tfs) {
-      data[tf] = [];
+      const list = [];
       for (const c of coins) {
         onProgress(`Учит нейросеть: ${c}, ${++done} из ${steps}`);
         try {
@@ -55,38 +58,55 @@
           if (k.length < 1500) continue;
           const d = await prepare(k, cancelled);
           if (cancelled()) return null;
-          if (d) data[tf].push(d);
+          if (d) list.push(d);
         } catch { if (cancelled()) return null; }
       }
-      if (!data[tf].length) continue;
-      for (const source of GRID.source) for (const th of GRID.th) for (const style of GRID.style) {
-        for (const dir of GRID.dir) for (const entry of GRID.entry) {
+      if (!list.length) continue;
+      data[tf] = Core.align(list);
+      for (const source of grid.source) for (const th of grid.th) for (const style of grid.style) {
+        for (const dir of grid.dir) for (const entry of grid.entry) {
           const st = { tf, source, th, style, dir, entry };
-          all.push({ ...st, search: evaluate(data[tf], st, 'search') });
+          all.push({ ...st, search: evaluate(data[tf], st, risk, 'search') });
         }
-        onProgress(`Перебирает стратегии: ${all.length} из ${PER_TF * tfs.length}`);
+        onProgress(`Перебирает стратегии: ${all.length} из ${total}`);
         await new Promise(r => setTimeout(r));
         if (cancelled()) return null;
       }
     }
     if (!all.length) throw new Error('Не удалось загрузить котировки');
-    for (const goal in found) found[goal] = rank(all, goal).map(x => ({ ...x, check: evaluate(data[x.tf], x, 'check') }));
-    return { at: Date.now(), tried: all.length, profitable: all.filter(x => x.search.ret > 0).length, ...found };
+    for (const goal in found) found[goal] = rank(all, goal).map(x => ({ ...x, check: evaluate(data[x.tf], x, risk, 'check') }));
+    return { v: 2, risk, fixed, at: Date.now(), tried: all.length, profitable: all.filter(x => x.search.ret > 0).length, ...found };
   }
 
   // ---------- страница ----------
   let D, res = null, job = 0, busy = false;
   const $ = id => document.getElementById(id);
-  const TF = { '15m': '15 мин', '1h': '1 час', '4h': '4 часа' }, DIR = { both: 'лонг и шорт', long: 'только лонг', short: 'только шорт' };
+  const TF = { '5m': '5 мин', '15m': '15 мин', '1h': '1 час', '4h': '4 часа' }, DIR = { both: 'лонг и шорт', long: 'только лонг', short: 'только шорт' };
   const SOURCE = { mix: 'Нейросеть и индикаторы', nn: 'Только нейросеть', ind: 'Только индикаторы', contra: 'Против индикаторов' };
   const TAKE = { tight: 'близкий тейк, дальний стоп', short: 'короткий тейк', medium: 'средний тейк', long: 'длинный тейк', run: 'очень длинный тейк' };
   const describe = s => `${SOURCE[s.source]}, ${TF[s.tf]}, ${TAKE[s.style]}, ${DIR[s.dir]}, ${s.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, порог ${s.th}`;
+
+  /* Настройки из панели ИИ. Доля счёта, число позиций и повторный вход учитываются в обоих режимах. */
+  const PANEL = { tf: 'botTf', style: 'botStyle', entry: 'botEntry', dir: 'botDir' };
+  const panel = () => Object.fromEntries(Object.entries(PANEL).map(([key, id]) => [key, $(id).value]));
+  const fixedNow = () => ($('findBy').value === 'mine' ? panel() : {});
+  const riskNow = () => ({ max: +$('botMax').value, size: +$('botSize').value, reentry: $('botRe').checked });
+  const settingsText = f => (f.tf ? `${TF[f.tf]}, ${TAKE[f.style]}, ${f.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, ${DIR[f.dir]}, ` : '');
+  const riskText = r => `позиций сразу: ${r.max}, на сделку ${Math.round(r.size * 100)} % счёта, ${r.reentry ? 'с повторным входом' : 'без повторного входа'}`;
+  /* Показывает, по каким настройкам пойдёт поиск. */
+  function tick() {
+    const f = fixedNow(), n = count(makeGrid(f));
+    const text = f.tf
+      ? `Ваши настройки: ${settingsText(f)}${riskText(riskNow())}. Они не меняются. Нейросеть подберёт под них, каким сигналам верить и насколько сильным: ${n} стратегий.`
+      : `Таймфрейм, тейк, вход и направление поиск подберёт сам: ${n} стратегий. Из ваших настроек останется: ${riskText(riskNow())}.`;
+    if ($('findPlan').textContent !== text) $('findPlan').textContent = text;
+  }
 
   async function start() {
     if (busy) { job++; busy = false; $('findRun').textContent = 'Найти лучшую стратегию'; $('findState').textContent = 'Поиск остановлен'; return; }
     const me = ++job; busy = true; $('findRun').textContent = 'Остановить поиск';
     try {
-      const r = await run({ klines: D.klines, coins: D.coins, cancelled: () => me !== job, onProgress: t => { if (me === job) $('findState').textContent = t; } });
+      const r = await run({ fixed: fixedNow(), risk: riskNow(), klines: D.klines, coins: D.coins, cancelled: () => me !== job, onProgress: t => { if (me === job) $('findState').textContent = t; } });
       if (!r || me !== job) return;
       res = r; D.store.set('search', r); $('findState').textContent = ''; render();
     } catch (e) { if (me === job) $('findState').textContent = e.message + '. Проверьте интернет и повторите.'; }
@@ -96,8 +116,8 @@
   function render() {
     if (!res) { $('findVerdict').textContent = ''; return; }
     const list = res[$('findGoal').value], best = list[0], p = x => D.colored(x, D.pct(x, 1)), w = x => D.num(x * 100, 0) + ' %';
-    const intro = `Поиск от ${D.when(res.at)}: проверено ${res.tried} стратегий, в плюсе на отрезке поиска ${res.profitable}. `;
-    if (!best) { $('findVerdict').textContent = intro + 'Ни одна не прошла отбор: нужны прибыль, хотя бы 40 сделок и плюс у половины монет.'; D.table($('findTable'), [], [], 'Подходящих стратегий нет.'); return; }
+    const intro = `Поиск от ${D.when(res.at)} (${settingsText(res.fixed) || 'все варианты, '}${riskText(res.risk)}). Проверено ${res.tried} стратегий, в плюсе на отрезке поиска ${res.profitable}. `;
+    if (!best) { $('findVerdict').textContent = intro + 'Ни одна не прошла отбор: нужны прибыль, хотя бы 30 сделок и плюс у половины монет. Попробуйте другие настройки или поиск по всем вариантам.'; D.table($('findTable'), [], [], 'Подходящих стратегий нет.'); return; }
     $('findVerdict').textContent = intro + (best.check.ret > 0
       ? `Лучшая осталась в плюсе и на новых данных: ${D.pct(best.check.ret, 1)} за ${Math.round(best.check.days)} дн. Это хороший знак, но не гарантия.`
       : `Лучшая не подтвердилась: на новых данных ${D.pct(best.check.ret, 1)} за ${Math.round(best.check.days)} дн. Скорее всего, на отрезке поиска ей просто повезло.`);
@@ -107,12 +127,14 @@
   }
 
   function init(deps) {
-    D = deps; res = D.store.get('search', null);
+    D = deps; res = D.store.get('search', null); if (res && res.v !== 2) res = null; // результаты старого расчёта несравнимы
     $('findRun').onclick = start; $('findGoal').onchange = render;
-    $('findTable').onclick = e => { const i = e.target.dataset.use; if (i != null) D.use(res[$('findGoal').value][i]); };
+    $('findTable').onclick = e => { const i = e.target.dataset.use; if (i != null) D.use({ ...res[$('findGoal').value][i], risk: res.risk }); };
+    $('findBy').value = D.store.get('findBy', 'mine'); $('findBy').onchange = () => { D.store.set('findBy', $('findBy').value); tick(); };
+    tick();
     render();
   }
 
-  const api = { run, evaluate, prepare, rank, describe, init, GRID };
+  const api = { run, evaluate, prepare, rank, describe, makeGrid, count, init, tick, GRID };
   if (node) module.exports = api; else root.Search = api;
 })(this);

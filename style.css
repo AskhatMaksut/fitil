@@ -181,3 +181,4 @@ select:disabled { opacity: .55; }
 .history-head { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
 .history { max-height: 340px; overflow-y: auto; }
 .history th { position: sticky; top: 0; background: var(--panel); }
+

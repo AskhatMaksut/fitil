@@ -203,6 +203,78 @@
     };
   }
 
-  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, worth, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
+  /* Сводит свечи монет на общую шкалу времени. list: [{ k, atr, from, values: { источник: оценки } }]. */
+  function align(list) {
+    const start = Math.max(...list.map(d => d.k[d.from].t));
+    const times = [...new Set(list.flatMap(d => d.k.filter(c => c.t >= start).map(c => c.t)))].sort((a, b) => a - b);
+    const idx = list.map(d => { const at = new Map(d.k.map((c, i) => [c.t, i])); return times.map(t => (at.has(t) ? at.get(t) : -1)); });
+    return { list, times, idx };
+  }
+
+  /* Торговля всеми монетами с одного счёта, как у ИИ-трейдера: не больше max позиций и заявок,
+     доля size на сделку, свободное место занимает самый сильный сигнал.
+     Для одной монеты и всего счёта совпадает с backtest. a и b — границы отрезка на шкале времени. */
+  function simulate(m, o, a, b) {
+    const { source = 'mix', th, exitTh = th, style, dir = 'both', limit = false, reentry = true, max = 1, size = 1 } = o;
+    const n = m.list.length, pos = new Array(n).fill(null), ord = new Array(n).fill(null), blocked = new Array(n).fill(null), last = new Array(n).fill(0), sum = new Array(n).fill(0);
+    let cash = 1, eq = 1, busy = 0, trades = 0, wins = 0, shorts = 0, peak = 1, maxDD = 0;
+    const enter = (c, i, price, side) => {
+      const cost = Math.min(cash, eq * size); if (cost <= 1e-6) return;
+      const d = m.list[c]; cash -= cost; busy++;
+      pos[c] = { side, entry: price, cost, qty: cost * (1 - FEE) / price, ...levels(price, d.atr[i - 1], style, side) };
+    };
+    const exit = (c, price) => {
+      const p = pos[c], got = worth(p, price);
+      cash += got; busy--; pos[c] = null; trades++; sum[c] += got - p.cost;
+      if (got > p.cost) wins++; if (p.side === 'short') shorts++;
+    };
+    for (let s = a + 1; s < b; s++) {
+      const want = [];
+      for (let c = 0; c < n; c++) {
+        const i = m.idx[c][s]; if (i < 1) continue;
+        const v = m.list[c].values[source][i - 1]; if (v == null) continue;
+        const lean = v >= th ? 'long' : v <= -th ? 'short' : null, side = lean && (dir === 'both' || dir === lean) ? lean : null;
+        if (side !== blocked[c]) blocked[c] = null;
+        if (pos[c] && (pos[c].side === 'long' ? v <= -exitTh : v >= exitTh)) exit(c, m.list[c].k[i].o);
+        if (ord[c] && (s > ord[c].until || (lean && lean !== ord[c].side))) { ord[c] = null; busy--; }
+        if (side && !pos[c] && !ord[c] && side !== blocked[c]) want.push({ c, i, side, power: Math.abs(v) });
+      }
+      if (want.length > 1) want.sort((x, y) => y.power - x.power);
+      for (const { c, i, side } of want) {
+        if (busy >= max) break;
+        const d = m.list[c];
+        if (!limit) enter(c, i, d.k[i].o, side);
+        else { ord[c] = { side, price: d.k[i - 1].c - (side === 'long' ? 1 : -1) * LIMIT_GAP * d.atr[i - 1], until: s + LIMIT_LIFE - 1 }; busy++; }
+      }
+      for (let c = 0; c < n; c++) {
+        const i = m.idx[c][s];
+        if (i >= 1) {
+          const k = m.list[c].k[i], q = ord[c]; let inside = false; last[c] = k.c;
+          if (q && (q.side === 'long' ? k.l <= q.price : k.h >= q.price)) {
+            const price = q.side === 'long' ? Math.min(k.o, q.price) : Math.max(k.o, q.price);
+            inside = price !== k.o; ord[c] = null; busy--;
+            eq = accountValue(cash, pos, last); enter(c, i, price, q.side);
+          }
+          const p = pos[c];
+          if (p) {
+            const long = p.side === 'long', stop = long ? k.l <= p.sl : k.h >= p.sl, goal = !inside && (long ? k.h >= p.tp : k.l <= p.tp);
+            if (stop || goal) { exit(c, stop ? (long ? Math.min(p.sl, k.o) : Math.max(p.sl, k.o)) : (long ? Math.max(p.tp, k.o) : Math.min(p.tp, k.o))); blocked[c] = reentry ? null : p.side; }
+          }
+        }
+      }
+      eq = accountValue(cash, pos, last);
+      peak = Math.max(peak, eq); maxDD = Math.max(maxDD, 1 - eq / peak);
+    }
+    let hold = 0;
+    for (let c = 0; c < n; c++) {
+      const on = []; for (let s = a + 1; s < b; s++) if (m.idx[c][s] >= 0) { on.push(m.idx[c][s]); break; }
+      for (let s = b - 1; s > a; s--) if (m.idx[c][s] >= 0) { on.push(m.idx[c][s]); break; }
+      if (on.length === 2) hold += (m.list[c].k[on[1]].c * (1 - FEE) / m.list[c].k[on[0]].o - 1) / n;
+    }
+    return { ret: eq - 1, n: trades, wins, win: trades ? wins / trades : 0, shorts, maxDD, hold, up: sum.filter(x => x > 0).length, used: sum.filter(x => x !== 0).length, days: (m.times[b - 1] - m.times[a]) / 864e5 };
+  }
+  function accountValue(cash, pos, last) { let v = cash; for (let c = 0; c < pos.length; c++) if (pos[c]) v += worth(pos[c], last[c] || pos[c].entry); return v; }
+
+  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

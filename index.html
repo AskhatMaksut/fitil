@@ -8,7 +8,7 @@
 <title>Фитиль: криптосигналы и демо-торговля</title>
 <meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам и нейросети, демо-счёт на виртуальные деньги.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <header class="top">
@@ -123,16 +123,18 @@
     <div class="find">
       <div class="row-head">
         <h3>Поиск лучшей стратегии</h3>
+        <label>Искать <select id="findBy"><option value="mine">По моим настройкам</option><option value="all">Среди всех вариантов</option></select></label>
         <label>Цель <select id="findGoal"><option value="pnl">Лучший PnL</option><option value="win">Лучший винрейт</option></select></label>
         <span class="note" id="findState" role="status"></span>
         <button class="primary" id="findRun" type="button">Найти лучшую стратегию</button>
       </div>
-      <p class="note">Перебирает 1080 стратегий на одном отрезке истории, затем проверяет лучшие на более свежем, который в выборе не участвовал. Верьте второму результату. Каждая монета считается отдельно, без ограничения на число позиций. Занимает пару минут, страницу не закрывайте.</p>
+      <p class="note" id="findPlan"></p>
+      <p class="note">Стратегии перебираются на одном отрезке истории, а лучшие проверяются на более свежем, который в выборе не участвовал. Верьте второму результату. Страницу не закрывайте.</p>
       <p id="findVerdict"></p>
       <div class="scroll"><table class="grid" id="findTable"></table></div>
     </div>
     <div class="scroll hist"><table class="grid" id="botHist"></table></div>
-    <p class="note">Проверка на истории считает каждую монету отдельно, без ограничения на число позиций.</p>
+    <p class="note">Проверка на истории торгует так же, как ИИ: с одного счёта, с вашим числом позиций и долей на сделку. «Купить и держать» вкладывает весь счёт.</p>
     <details id="botViewBox"><summary>Что ИИ думает о каждой монете</summary><div class="scroll"><table class="grid" id="botView"></table></div></details>
   </section>
 
@@ -171,11 +173,11 @@
   <p>Котировки Binance. Все сделки здесь виртуальные, с комиссией 0,1 %. Сигналы считаются автоматически и не являются инвестиционной рекомендацией: прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/core.js"></script>
-<script src="js/nn.js"></script>
-<script src="js/chart.js"></script>
-<script src="js/search.js"></script>
-<script src="js/bot.js"></script>
-<script src="js/app.js"></script>
+<script src="js/core.js?v=2"></script>
+<script src="js/nn.js?v=2"></script>
+<script src="js/chart.js?v=2"></script>
+<script src="js/search.js?v=2"></script>
+<script src="js/bot.js?v=2"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>

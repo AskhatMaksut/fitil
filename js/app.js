@@ -353,6 +353,7 @@
     }
   }
   setInterval(frame, 250);
+  setInterval(() => Search.tick(), 300);
 
   // ---------- управление ----------
   function show(sym, tf) {

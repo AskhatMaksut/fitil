@@ -110,10 +110,11 @@
   function review() {
     const list = Object.values(brains);
     if (!list.length) { hist = null; return; }
+    const market = Core.align(list.map(({ past: h }) => ({ k: h.k, atr: h.atr, from: h.from, values: { mix: h.votes.map(valueOf) } })));
+    const th = B.custom ? B.custom.th : B.entry === 'now' ? Core.NOW_THRESHOLD : Core.THRESHOLD, exitTh = B.custom ? B.custom.th : Core.THRESHOLD;
     hist = Object.keys(STYLE_NAME).map(style => {
-      const bts = list.map(({ past: h }) => Core.backtest(h.k, i => entryAction(valueOf(h.votes[i]), B.entry), h.from, { atrAt: i => h.atr[i], style, reentry: B.reentry, limit: B.entry === 'limit', long: B.dir !== 'short', short: B.dir !== 'long', exitAt: i => entryAction(valueOf(h.votes[i]), 'signal') }));
-      const closed = bts.flatMap(x => x.trades.filter(t => t.out != null)), avg = f => bts.reduce((s, x) => s + f(x), 0) / bts.length;
-      return { style, shorts: closed.filter(t => t.side === 'short').length, n: closed.length, win: closed.length ? closed.filter(t => t.pnl > 0).length / closed.length : null, ret: avg(x => x.ret), hold: avg(x => x.holdRet), days: Math.round(avg(x => (x.equity[x.equity.length - 1].t - x.equity[0].t) / 864e5)) };
+      const r = Core.simulate(market, { th, exitTh, style, dir: B.dir, limit: B.entry === 'limit', reentry: B.reentry, max: B.max, size: B.size }, 0, market.times.length);
+      return { style, n: r.n, win: r.n ? r.win : null, ret: r.ret, hold: r.hold, days: Math.round(r.days) };
     });
   }
 
@@ -294,7 +295,7 @@
       if (!confirm('ИИ закроет открытые позиции и начнёт торговать новой стратегией. Продолжить?')) return;
       stop(); if (state !== 'off') return;
     }
-    $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = true;
+    $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = s.risk.reentry; $('botMax').value = String(s.risk.max); $('botSize').value = String(s.risk.size);
     Object.assign(B, settings(), { tf: s.tf, custom: { source: s.source, th: s.th, text: Search.describe(s) } });
     save(); start();
   }
