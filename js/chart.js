@@ -28,22 +28,50 @@
       this.k = []; this.count = 110; this.right = 0; this.auto = true; this.scale = 1; this.shift = 0; this.hover = null; this.opts = {}; this.boxes = [];
       new ResizeObserver(() => this.draw()).observe(cv);
       let drag = null, pinch = null; const touches = new Map();
-      const at = e => { const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; return { x, y, zone: x > r.width - 72 ? 'price' : y > r.height - 22 ? 'time' : 'plot' }; };
-      const spread = () => { const [a, b] = [...touches.values()]; return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)); };
+      const at = e => { const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top; return { x, y, zone: x > r.width - 72 ? 'price' : y > r.height - (e.pointerType === 'mouse' ? 22 : 44) ? 'time' : 'plot' }; }; // пальцу нужна полоса шире
+      const two = () => { const [a, b] = [...touches.values()]; return { dx: Math.abs(a.x - b.x), dy: Math.abs(a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+      const limit = s => Math.max(0.1, Math.min(12, s));
+      /* Щипок: в стороны растягивает время, вверх-вниз — цену. Свеча под пальцами остаётся на месте. */
+      const startPinch = () => {
+        const t = two();
+        pinch = { ...t, count: this.count, scale: this.scale, shift: this.shift, wide: t.dx >= t.dy / 2, tall: t.dy >= t.dx / 2, back: this.right + this.count - t.x / this.step() };
+      };
+      const movePinch = () => {
+        const t = two(), p = pinch, ratio = (a, b) => Math.max(24, a) / Math.max(24, b);
+        if (p.wide) this.count = Math.round(Math.max(15, Math.min(1000, p.count * ratio(p.dx, t.dx))));
+        if (p.tall) this.scale = limit(p.scale * ratio(p.dy, t.dy));
+        if (this.scale !== 1 && this.plotH) this.shift = p.shift * this.scale / p.scale + (t.y - p.y) / this.plotH * this.scale;
+        this.pan(p.back - this.count + t.x / this.step());
+      };
+      /* Шкалы и щипок забираем у браузера, иначе он прокручивает или увеличивает страницу.
+         Один палец по самому графику вверх-вниз по-прежнему прокручивает страницу. */
+      cv.addEventListener('touchstart', e => {
+        const t = e.touches[0];
+        if (e.touches.length > 1 || at({ clientX: t.clientX, clientY: t.clientY }).zone !== 'plot') e.preventDefault();
+      }, { passive: false });
+      cv.addEventListener('touchmove', e => { if (e.cancelable && (pinch || (drag && drag.zone !== 'plot'))) e.preventDefault(); }, { passive: false });
+      let tap = 0;
       cv.addEventListener('pointerdown', e => {
         const p = at(e); cv.setPointerCapture(e.pointerId); touches.set(e.pointerId, p);
-        if (touches.size === 2) { pinch = { d: spread(), count: this.count }; drag = null; return; }
+        if (touches.size === 2) { startPinch(); drag = null; tap = 0; return; }
         drag = { ...p, right: this.right, count: this.count, scale: this.scale, shift: this.shift };
       });
       const end = e => { touches.delete(e.pointerId); drag = pinch = null; };
-      cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+      cv.addEventListener('pointerup', e => {
+        // двойное касание: на телефонах событие dblclick приходит не всегда
+        if (e.pointerType !== 'mouse' && drag) {
+          const p = at(e), still = Math.hypot(p.x - drag.x, p.y - drag.y) < 10, now = Date.now();
+          if (still && now - tap < 350) { this.reset(); tap = 0; } else tap = still ? now : 0;
+        }
+        end(e);
+      }); cv.addEventListener('pointercancel', end);
       cv.addEventListener('pointermove', e => {
         const p = at(e);
         if (touches.has(e.pointerId)) touches.set(e.pointerId, p);
-        if (pinch && touches.size === 2) this.setCount(pinch.count * pinch.d / spread());
+        if (pinch && touches.size === 2) movePinch();
         else if (drag) {
           const dx = p.x - drag.x, dy = p.y - drag.y;
-          if (drag.zone === 'price') this.scale = Math.max(0.1, Math.min(12, drag.scale * Math.exp(dy / 180)));
+          if (drag.zone === 'price') this.scale = limit(drag.scale * Math.exp(dy / 180));
           else if (drag.zone === 'time') this.setCount(drag.count * Math.exp(-dx / 250));
           else {
             this.pan(drag.right + dx / this.step());
@@ -59,7 +87,7 @@
       cv.addEventListener('dblclick', () => this.reset());
       cv.addEventListener('wheel', e => {
         e.preventDefault(); const f = e.deltaY > 0 ? 1.15 : 1 / 1.15;
-        if (at(e).zone === 'price') { this.scale = Math.max(0.1, Math.min(12, this.scale * f)); this.draw(); } else this.zoom(f);
+        if (at(e).zone === 'price') { this.scale = limit(this.scale * f); this.draw(); } else this.zoom(f);
       }, { passive: false });
       cv.addEventListener('keydown', e => {
         const f = { ArrowLeft: () => this.pan(this.right + 10), ArrowRight: () => this.pan(this.right - 10), '+': () => this.zoom(1 / 1.2), '=': () => this.zoom(1 / 1.2), '-': () => this.zoom(1.2), End: () => this.reset() }[e.key];

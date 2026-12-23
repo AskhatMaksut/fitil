@@ -190,3 +190,5 @@ select:disabled { opacity: .55; }
 .stop-away { margin: 0; } #mineAway { margin: 0 0 8px; } #mineAway:empty { display: none; }
 #moveHint { margin: 0; } #moveHint:empty { display: none; } #moveHint.down { color: var(--downText); }
 .be-note { margin: 0; }
+.chart-help.touch { display: none; }
+@media (pointer: coarse) { .chart-help.touch { display: block; } .chart-help.mouse { display: none; } .grip { height: 30px; } }
