@@ -8,7 +8,7 @@
 <title>Фитиль: криптосигналы и демо-торговля</title>
 <meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам и нейросети, демо-счёт на виртуальные деньги.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header class="top">
@@ -108,7 +108,8 @@
         <label>Направление <select id="botDir"><option value="both">Лонг и шорт</option><option value="long">Только лонг</option><option value="short">Только шорт</option></select></label>
         <label class="check"><input type="checkbox" id="botRe"> <span>Торговать сразу после тейка или стопа</span></label>
         <p id="botCustom" class="custom"></p>
-        <p class="note">ИИ торгует на вашем демо-балансе. Он следит за 10 монетами и торгует, пока открыта эта страница: лонг зарабатывает на росте, шорт на падении. При остановке он закрывает все позиции.</p>
+        <p id="botAway" class="custom" role="status"></p>
+        <p class="note">ИИ торгует на вашем демо-балансе и следит за 10 монетами: лонг зарабатывает на росте, шорт на падении. <b>Страницу можно закрыть.</b> Когда вы вернётесь, ИИ пройдёт пропущенное время по минутным котировкам и проведёт сделки, которые совершил бы без вас, до 90 дней. Чтобы он не торговал, остановите его: все позиции закроются.</p>
       </div>
       <div>
         <div class="figure num" id="botPnl">—</div>
@@ -173,11 +174,11 @@
   <p>Котировки Binance. Все сделки здесь виртуальные, с комиссией 0,1 %. Сигналы считаются автоматически и не являются инвестиционной рекомендацией: прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/core.js?v=2"></script>
-<script src="js/nn.js?v=2"></script>
-<script src="js/chart.js?v=2"></script>
-<script src="js/search.js?v=2"></script>
-<script src="js/bot.js?v=2"></script>
-<script src="js/app.js?v=2"></script>
+<script src="js/core.js?v=3"></script>
+<script src="js/nn.js?v=3"></script>
+<script src="js/chart.js?v=3"></script>
+<script src="js/search.js?v=3"></script>
+<script src="js/bot.js?v=3"></script>
+<script src="js/app.js?v=3"></script>
 </body>
 </html>

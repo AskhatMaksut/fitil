@@ -8,8 +8,11 @@
   let session = 0;               // меняется при каждом запуске и остановке: старые задачи видят это и прекращаются
   let state = 'off', status = 'Остановлен', release = null;
   let brains = {}, hist = null;  // монета → { k, model, view, past }
+  let sim = null, tries = 0;     // sim: { t, q } — время и цены, пока ИИ навёрстывает пропущенное
+  const GAP = 180000, AWAY_MAX = 90 * 864e5;
+  const clock = () => (sim ? sim.t : Date.now()), quote = sym => (sim ? sim.q[sym] : D.quotes[sym]);
 
-  const fresh = () => ({ running: false, tf: '15m', size: 0.1, style: 'medium', entry: 'now', dir: 'both', max: 1, reentry: true, custom: null, positions: [], orders: [], history: [], blocked: {}, curve: [], startedAt: null });
+  const fresh = () => ({ running: false, tf: '15m', size: 0.1, style: 'medium', entry: 'now', dir: 'both', max: 1, reentry: true, custom: null, positions: [], orders: [], history: [], blocked: {}, curve: [], startedAt: null, seen: null, away: null });
   const NO_CASH = 'Нет свободных денег', SIDE = { long: 'Лонг', short: 'Шорт' };
   const STYLE_NAME = { short: 'Короткий', medium: 'Средний', long: 'Длинный', run: 'Очень длинный', tight: 'Близкий' };
   const settings = () => ({ size: +$('botSize').value, style: $('botStyle').value, entry: $('botEntry').value, dir: $('botDir').value, max: +$('botMax').value, reentry: $('botRe').checked });
@@ -19,15 +22,15 @@
     return value >= th ? 'buy' : value <= -th ? 'sell' : 'wait';
   }
   const valueOf = votes => Core.combine(votes, B.custom ? B.custom.source : 'mix');
-  const priceOf = p => (D.quotes[p.sym] ? D.quotes[p.sym].price : p.entry);
+  const priceOf = p => (quote(p.sym) ? quote(p.sym).price : p.entry);
   /* Стоимость открытых позиций ИИ и его общий PnL: закрытые сделки плюс открытые. */
   const worth = () => B.positions.reduce((s, p) => s + Core.worth(p, priceOf(p)), 0);
   const pnl = () => B.history.reduce((s, x) => s + x.pnl, 0) + worth() - B.positions.reduce((s, p) => s + p.cost, 0);
-  const save = () => { D.store.set('bot', B); D.touch(); };
+  const save = () => { if (sim) return; D.store.set('bot', B); D.touch(); };
   const setStatus = t => { status = t; D.touch(); };
 
   function point() {
-    B.curve.push({ t: Date.now(), v: pnl() });
+    B.curve.push({ t: clock(), v: pnl() });
     if (B.curve.length > 1500) B.curve = B.curve.filter((_, i) => i % 2 === 0 || i === B.curve.length - 1);
   }
 
@@ -36,20 +39,25 @@
     const amount = Math.min(D.wallet.cash(), D.wallet.equity() * B.size);
     if (amount < MIN_CASH) return NO_CASH;
     D.wallet.add(-amount);
-    B.positions.push({ sym, side, qty: amount * (1 - Core.FEE) / price, entry: price, cost: amount, t: Date.now(), tf: B.tf, style: B.style, ...Core.levels(price, atr, B.style, side) });
+    B.positions.push({ sym, side, qty: amount * (1 - Core.FEE) / price, entry: price, cost: amount, t: clock(), tf: B.tf, style: B.style, ...Core.levels(price, atr, B.style, side) });
     point(); save();
     return side === 'long' ? 'Открыл лонг' : 'Открыл шорт';
   }
   function exit(p, price, why) {
     const got = Core.worth(p, price);
     D.wallet.add(got); B.positions = B.positions.filter(x => x !== p);
-    B.history.unshift({ sym: p.sym, side: p.side || 'long', tf: p.tf || B.tf, sl: p.sl, tp: p.tp, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, in: p.t, t: Date.now(), why });
+    B.history.unshift({ sym: p.sym, side: p.side || 'long', tf: p.tf || B.tf, sl: p.sl, tp: p.tp, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, in: p.t, t: clock(), why });
     point(); save();
   }
   function onQuote(sym, price) {
-    if (!B || state !== 'on') return;
+    if (!B || (state !== 'on' && !sim)) return;
+    if (!sim) {
+      // компьютер спал или не было связи: сначала навёрстываем пропуск
+      if (Date.now() - B.seen > GAP) { save(); session++; state = 'off'; start(); return; }
+      B.seen = Date.now();
+    }
     const o = B.orders.find(x => x.sym === sym), p = B.positions.find(x => x.sym === sym);
-    if (o && Date.now() > o.until) { dropOrder(sym); manage(sym, price); fill(); return; }
+    if (o && clock() > o.until) { dropOrder(sym); manage(sym, price); fill(); return; }
     if (o && !p && (o.side === 'long' ? price <= o.price : price >= o.price)) {
       dropOrder(sym); note(sym, enter(sym, o.side, price, o.atr)); return;
     }
@@ -65,9 +73,12 @@
 
   /* Пересчитывает оценку по последней закрытой свече и ведёт открытую позицию. price — свежая цена. */
   function decide(sym, price) {
-    const b = brains[sym], k = b.k, i = k.length - 1, ind = Core.indicators(k), p = b.model.predict(k, ind, i);
+    const b = brains[sym];
+    look(b, Core.indicators(b.k), b.k.length - 1); manage(sym, price);
+  }
+  function look(b, ind, i) {
+    const k = b.k, p = b.model.predict(k, ind, i);
     b.view = { p, votes: Core.score(k, ind, i, p).votes, atr: ind.atr[i], t: k[i].t, did: '' };
-    manage(sym, price);
   }
   /* Закрывает позицию или снимает заявку, если сигнал развернулся. Новых сделок не открывает: это делает fill. */
   function manage(sym, price) {
@@ -91,15 +102,15 @@
   /* Занимает свободные места самыми сильными сигналами. Пока мест нет, новых сделок не будет.
      Заявка тоже занимает место. */
   function fill() {
-    const views = Object.entries(brains).filter(([s, b]) => b.view && D.quotes[s]), newest = Math.max(...views.map(([, b]) => b.view.t));
+    const views = Object.entries(brains).filter(([s, b]) => b.view && quote(s)), newest = Math.max(...views.map(([, b]) => b.view.t));
     const free = views.filter(([s, { view: v }]) => v.side && v.t === newest && !B.positions.some(p => p.sym === s) && !B.orders.some(o => o.sym === s))
       .sort((a, b) => Math.abs(b[1].view.value) - Math.abs(a[1].view.value));
     for (const [sym, { view: v }] of free) {
-      const price = D.quotes[sym].price;
+      const price = quote(sym).price;
       if (B.blocked[sym] === v.side) v.did = 'Ждёт нового сигнала после закрытия';
       else if (B.positions.length + B.orders.length >= B.max) v.did = 'Ждёт, пока закроется другая позиция';
       else if (B.entry === 'limit') {
-        const order = { sym, side: v.side, price: price - (v.side === 'long' ? 1 : -1) * Core.LIMIT_GAP * v.atr, atr: v.atr, until: Date.now() + Core.LIMIT_LIFE * D.MS[B.tf] };
+        const order = { sym, side: v.side, price: price - (v.side === 'long' ? 1 : -1) * Core.LIMIT_GAP * v.atr, atr: v.atr, until: clock() + Core.LIMIT_LIFE * D.MS[B.tf] };
         B.orders.push(order); v.did = orderText(order); save();
       } else v.did = enter(sym, v.side, price, v.atr);
     }
@@ -129,15 +140,60 @@
   }
 
   // ---------- работа ----------
-  async function prepare(sym) {
-    const all = await D.klines(sym, B.tf, HISTORY), k = all.slice(0, -1);
-    if (k.length < 600) throw new Error('короткая история');
-    const me = session, model = await NN.train(k, Core.indicators(k), { cancelled: () => me !== session });
+  /* until — когда страницу закрыли: сеть учится только на свечах, закрытых к этому времени. */
+  async function prepare(sym, until) {
+    const step = D.MS[B.tf], missed = until ? Math.ceil((Date.now() - until) / step) : 0;
+    const all = await D.klines(sym, B.tf, HISTORY + missed), k = all.slice(0, -1);
+    const known = until ? k.filter(c => c.t + step <= until).length : k.length, past = k.slice(0, known);
+    if (known < 600) throw new Error('короткая история');
+    const me = session, model = await NN.train(past, Core.indicators(past), { cancelled: () => me !== session });
     if (!model) return null;
     const ind = Core.indicators(k);
     const votes = [];
     for (let i = model.testFrom; i < k.length; i++) votes[i] = Core.score(k, ind, i, model.predict(k, ind, i)).votes;
-    return { k, model, past: { k, votes, atr: ind.atr, from: model.testFrom } };
+    return { k, model, ind, known, past: { k, votes, atr: ind.atr, from: model.testFrom } };
+  }
+
+  /* Навёрстывает время, пока страница была закрыта: проходит мелкие свечи по порядку теми же правилами,
+     что и живые котировки. Если свеча задела и стоп, и тейк, считается стоп. */
+  async function catchUp(from, me) {
+    const end = Math.min(Date.now(), from + AWAY_MAX), gap = Date.now() - from, step = D.MS[B.tf];
+    const [tf, ms] = gap <= 2 * 864e5 ? ['1m', 6e4] : gap <= 14 * 864e5 || step < 9e5 ? ['5m', 3e5] : ['15m', 9e5];
+    const syms = Object.keys(brains), fine = {};
+    for (const [i, sym] of syms.entries()) {
+      setStatus(`Навёрстывает время без вас: ${sym}, ${i + 1} из ${syms.length}`);
+      const list = await D.klines(sym, tf, Math.ceil(gap / ms) + 2);
+      if (me !== session) return false;
+      fine[sym] = new Map(list.filter(c => c.t >= from && c.t < end).map(c => [c.t, c]));
+    }
+    const times = [...new Set(syms.flatMap(s => [...fine[s].keys()]))].sort((a, b) => a - b), had = B.history.length, before = pnl();
+    const at = {}; for (const s of syms) at[s] = brains[s].known - 2;
+    sim = { t: from, q: {} };
+    try {
+      for (const t of times) {
+        sim.t = t; let fresh = false;
+        const now = syms.filter(s => fine[s].has(t));
+        for (const s of now) { sim.q[s] = { price: fine[s].get(t).o }; onQuote(s, sim.q[s].price); }
+        for (const s of now) {
+          const b = brains[s]; let i = at[s];
+          while (i + 1 < b.k.length && b.k[i + 1].t + step <= t) i++;
+          if (i === at[s]) continue;
+          at[s] = i; fresh = true; look(b, b.ind, i); manage(s, sim.q[s].price);
+        }
+        if (fresh) { fill(); point(); }
+        sim.t = Math.min(t + ms - 1, end);
+        for (const s of now) {
+          const c = fine[s].get(t), to = p => { sim.q[s] = { price: p }; onQuote(s, p); };
+          const p = B.positions.find(x => x.sym === s), o = B.orders.find(x => x.sym === s), hit = x => c.l <= x && x <= c.h;
+          if (p) { if (hit(p.sl)) to(p.sl); else if (hit(p.tp)) to(p.tp); } else if (o && hit(o.price)) to(o.price);
+          to(c.c);
+        }
+      }
+      if (gap > AWAY_MAX) { B.orders = []; for (const p of [...B.positions]) exit(p, priceOf(p), 'Остановка'); }
+      if (gap > 3e5) B.away = { from, to: end, n: B.history.length - had, pnl: pnl() - before };
+      B.seen = end;
+    } finally { sim = null; }
+    return true;
   }
 
   /* Подтягивает новые закрытые свечи. Последняя свеча ответа ещё не закрыта. */
@@ -155,29 +211,40 @@
 
   async function start() {
     if (state !== 'off') return;
-    state = 'prep'; const me = ++session; setStatus('Запускается…');
-    if (!await lock()) { state = 'off'; setStatus('ИИ уже торгует в другой вкладке'); return; }
+    state = 'prep'; const me = ++session; if (!B.running) setStatus('Запускается…');
+    if (!release && !await lock()) { state = 'off'; setStatus('ИИ уже торгует в другой вкладке'); return; }
     if (me !== session) { unlock(); return; }
-    B = Object.assign(fresh(), D.store.get('bot', {}), settings(), { tf: $('botTf').value, orders: [], running: true });
+    const old = D.store.get('bot', {}), since = old.running && old.seen; // ИИ не останавливали: продолжаем с того же места
+    if (since) { B = Object.assign(fresh(), old); showSettings(); setStatus('Продолжает торговлю…'); }
+    else B = Object.assign(fresh(), old, settings(), { tf: $('botTf').value, orders: [], running: true, seen: Date.now(), away: null });
     if (!B.startedAt) B.startedAt = Date.now();
     save(); brains = {}; hist = null;
     const failed = [];
     for (const [i, sym] of D.coins.entries()) {
       setStatus(`Обучает нейросеть для ${sym}: ${i + 1} из ${D.coins.length}`);
       try {
-        const b = await prepare(sym);
+        const b = await prepare(sym, since);
         if (me !== session) return;
         if (b) brains[sym] = b;
       } catch { if (me !== session) return; failed.push(sym); }
     }
     const ready = Object.keys(brains);
+    if (since) {
+      // пропуск должен быть восстановлен целиком, поэтому без связи ждём и пробуем снова
+      let done = ready.length > 0 && (!failed.length || tries >= 3);
+      if (done) try { done = await catchUp(since, me); } catch { done = false; }
+      if (me !== session) return;
+      if (!done) { tries++; session++; state = 'off'; brains = {}; unlock(); setStatus('Нет связи с биржей. ИИ продолжит торговлю, когда она появится'); return; }
+      tries = 0;
+      if (Date.now() - since > AWAY_MAX) { session++; state = 'off'; B.running = false; B.seen = null; brains = {}; save(); unlock(); setStatus('Остановлен: вас не было больше 90 дней'); return; }
+    }
     if (!ready.length) {
       // позиции не трогаем: без котировок их нельзя честно закрыть
       session++; state = 'off'; B.running = false; save(); unlock(); setStatus('Не удалось загрузить котировки. Проверьте интернет и запустите ещё раз'); return;
     }
     review();
     if (!B.curve.length) B.curve.push({ t: Date.now(), v: 0 });
-    state = 'on';
+    state = 'on'; B.seen = Date.now();
     for (const s of ready) if (D.quotes[s]) { onQuote(s, D.quotes[s].price); decide(s, D.quotes[s].price); }
     fill(); save();
     setStatus(`Торгует, монет под наблюдением: ${ready.length}` + (failed.length ? `. Не загрузились: ${failed.join(', ')}` : ''));
@@ -202,7 +269,7 @@
 
   function stop() {
     if (B.positions.some(p => !D.quotes[p.sym])) { setStatus('Нет цен для закрытия позиций. Подождите несколько секунд и остановите ещё раз'); return; }
-    session++; state = 'off'; B.running = false; B.orders = [];
+    session++; state = 'off'; B.running = false; B.seen = null; B.orders = [];
     for (const p of [...B.positions]) exit(p, priceOf(p), 'Остановка');
     save(); unlock(); setStatus('Остановлен');
   }
@@ -231,6 +298,7 @@
     $('botState2').textContent = off ? 'ИИ: ' + status.toLowerCase() : `ИИ: ${status}`;
     $('botTf').disabled = !off;
     $('botCustom').textContent = B.custom ? `Найденная стратегия: ${B.custom.text}.` : '';
+    $('botAway').textContent = B.away ? `Пока вас не было (${D.when(B.away.from)} – ${D.when(B.away.to)}), ИИ закрыл сделок: ${B.away.n}, результат ${D.signed(B.away.pnl)} USDT.` : '';
     $('botPnl').innerHTML = `<span class="${D.cls(total)}">${D.signed(total)}</span> <small>USDT</small>`;
     $('botPnlNote').textContent = `PnL сделок ИИ (${D.pct(total / START)} от начального счёта)` + (B.startedAt ? `, с ${D.when(B.startedAt)}` : '');
     const st = [
@@ -264,12 +332,17 @@
       D.wallet.add(B.cash - START); delete B.cash; save();
     }
     chart = new Charts.LineChart($('botChart'), { fmt: v => D.num(v, 2) });
-    $('botTf').value = B.tf; $('botSize').value = String(B.size);
-    $('botStyle').value = B.style; $('botEntry').value = B.entry; $('botDir').value = B.dir; $('botMax').value = String(B.max); $('botRe').checked = B.reentry;
+    showSettings();
     for (const id of ['botSize', 'botStyle', 'botEntry', 'botDir', 'botMax', 'botRe']) $(id).onchange = change;
     $('botTf').onchange = () => { B.custom = null; save(); };
     $('botRun').onclick = $('botRun2').onclick = () => (state === 'off' ? start() : stop());
-    if (B.running) start(); // страницу перезагрузили во время торговли
+    if (B.running) start(); // страницу закрыли или перезагрузили во время торговли
+    // нет связи или торгует другая вкладка: пробуем продолжить позже
+    if (navigator.locks) setInterval(() => { if (state === 'off' && B.running) start(); }, 15000);
+  }
+  function showSettings() {
+    $('botTf').value = B.tf; $('botSize').value = String(B.size); $('botStyle').value = B.style; $('botEntry').value = B.entry;
+    $('botDir').value = B.dir; $('botMax').value = String(B.max); $('botRe').checked = B.reentry;
   }
 
   /* Для страницы: открытые позиции, сделки монеты для подсветки на графике и закрытие вручную. */
@@ -296,7 +369,7 @@
       stop(); if (state !== 'off') return;
     }
     $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = s.risk.reentry; $('botMax').value = String(s.risk.max); $('botSize').value = String(s.risk.size);
-    Object.assign(B, settings(), { tf: s.tf, custom: { source: s.source, th: s.th, text: Search.describe(s) } });
+    Object.assign(B, settings(), { tf: s.tf, running: false, custom: { source: s.source, th: s.th, text: Search.describe(s) } });
     save(); start();
   }
 
