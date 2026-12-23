@@ -91,7 +91,9 @@
         if (this.opts.bb && ind && ind.bbStd[i]) { lo = Math.min(lo, ind.bbMid[i] - 2 * ind.bbStd[i]); hi = Math.max(hi, ind.bbMid[i] + 2 * ind.bbStd[i]); }
       }
       const boxes = this.boxes.map(b => ({ ...b, i0: this.indexAt(b.t0), i1: b.t1 == null ? k.length - 1 : this.indexAt(b.t1) })).filter(b => b.i0 >= 0 && b.i0 < edge && b.i1 + 8 >= start);
-      for (const b of boxes) { lo = Math.min(lo, b.sl, b.tp); hi = Math.max(hi, b.sl, b.tp); }
+      // очень далёкий уровень не растягивает график: иначе свечи сплющатся в линию
+      const near = hi - lo, l0 = lo - near, h0 = hi + near;
+      for (const b of boxes) for (const y of [b.sl, b.tp]) if (y && y >= l0 && y <= h0) { lo = Math.min(lo, y); hi = Math.max(hi, y); }
       const pad = (hi - lo) * 0.07 || hi * 0.01; lo -= pad; hi += pad;
       const mid = (lo + hi) / 2 + this.shift * (hi - lo), half = (hi - lo) / 2 * this.scale;
       lo = mid - half; hi = mid + half;
@@ -175,20 +177,20 @@
     drawBox(g, b, X, Y, st, C, pw) {
       const { x0, xe, x1 } = this.boxX(b, X, st, pw), e = Y(b.entry), out = Y(b.exit);
       const zone = (y, col, xb, a) => { g.globalAlpha = a; g.fillStyle = col; g.fillRect(x0, Math.min(e, y), xb - x0, Math.abs(y - e)); };
-      zone(Y(b.tp), C.up, x1, .2); zone(Y(b.sl), C.down, x1, .2);
+      if (b.tp) zone(Y(b.tp), C.up, x1, .2); if (b.sl) zone(Y(b.sl), C.down, x1, .2);
       const win = b.side === 'short' ? b.exit < b.entry : b.exit > b.entry;
       zone(out, win ? C.up : C.down, xe, .22);
       g.globalAlpha = 1; g.lineWidth = 1;
       const seg = (y, col) => { g.strokeStyle = col; g.beginPath(); g.moveTo(x0, Math.round(y) + .5); g.lineTo(x1, Math.round(y) + .5); g.stroke(); };
-      seg(Y(b.tp), C.up); seg(Y(b.sl), C.down); seg(e, C.ink2);
+      if (b.tp) seg(Y(b.tp), C.up); if (b.sl) seg(Y(b.sl), C.down); seg(e, C.ink2);
       g.strokeStyle = C.ink2; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(x0, e); g.lineTo(X(b.i1), out); g.stroke(); g.setLineDash([]);
     }
     labelBox(g, b, X, Y, st, C, pw) {
       const { x0, x1 } = this.boxX(b, X, st, pw);
       if (b.t1 != null && x1 - x0 < 70) return; // у узких закрытых сделок подписи только мешали бы
-      const x = Math.max(4, x0 + 4), up = Y(b.tp) < Y(b.sl);
+      const x = Math.max(4, x0 + 4), up = b.side !== 'short';
       const text = (t, y) => { const w = g.measureText(t).width; g.globalAlpha = .85; g.fillStyle = C.panel; g.fillRect(x - 2, y - 8, w + 4, 16); g.globalAlpha = 1; g.fillStyle = C.ink; g.textAlign = 'left'; g.fillText(t, x, y); };
-      text('Тейк ' + this.fmt(b.tp), Y(b.tp) + (up ? -10 : 10)); text('Стоп ' + this.fmt(b.sl), Y(b.sl) + (up ? 10 : -10));
+      if (b.tp) text('Тейк ' + this.fmt(b.tp), Y(b.tp) + (up ? -10 : 10)); if (b.sl) text('Стоп ' + this.fmt(b.sl), Y(b.sl) + (up ? 10 : -10));
       if (b.t1 == null) text(b.label, Y(b.entry));
     }
   }

@@ -182,3 +182,8 @@ select:disabled { opacity: .55; }
 .history { max-height: 340px; overflow-y: auto; }
 .history th { position: sticky; top: 0; background: var(--panel); }
 
+
+.own { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .own[hidden] { display: none; }
+.own label { font-size: 13px; color: var(--ink2); min-width: 0; }
+.own input { width: 100%; margin-top: 4px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); font-size: 15px; }
+#stopHint { margin: 0; } #stopHint.down { color: var(--downText); }

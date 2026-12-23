@@ -137,6 +137,21 @@
     return { sl: price - d * s.stop * a, tp: price + d * s.target * a };
   }
 
+  /* Свои стоп и тейк для покупки. unit: 'price' — цены, 'pct' — проценты от цены входа. Пустое поле — без уровня. */
+  function ownLevels(price, unit, slText, tpText) {
+    const read = t => { t = t.replace(/[\s%]/g, '').replace('−', '-').replace(',', '.'); return t ? Number(t) : null; };
+    let sl = read(slText), tp = read(tpText);
+    for (const [v, name] of [[sl, 'Стоп'], [tp, 'Тейк']]) if (v != null && !Number.isFinite(v)) return { err: name + ': введите число.' };
+    if (unit === 'pct') {
+      if (sl != null) { sl = Math.abs(sl); if (!(sl > 0 && sl < 100)) return { err: 'Стоп: укажите от 0 до 100 %.' }; sl = price * (1 - sl / 100); }
+      if (tp != null) { if (!(tp > 0)) return { err: 'Тейк: укажите процент больше нуля.' }; tp = price * (1 + tp / 100); }
+    } else {
+      if (sl != null && !(sl > 0 && sl < price)) return { err: 'Стоп должен быть ниже текущей цены.' };
+      if (tp != null && !(tp > price)) return { err: 'Тейк должен быть выше текущей цены.' };
+    }
+    return { sl, tp };
+  }
+
   /* Сколько денег вернётся, если закрыть позицию по этой цене. Комиссия за закрытие учтена.
      Шорт: монета продана по entry и выкупается по price; без плеча, больше вложенного потерять нельзя. */
   function worth(p, price) {
@@ -275,6 +290,6 @@
   }
   function accountValue(cash, pos, last) { let v = cash; for (let c = 0; c < pos.length; c++) if (pos[c]) v += worth(pos[c], last[c] || pos[c].entry); return v; }
 
-  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
+  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

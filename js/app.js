@@ -180,10 +180,10 @@
   // ---------- демо-счёт ----------
   const persist = () => { store.set('account', acc); dirty = true; };
   const equity = () => acc.cash + Bot.worth() + acc.positions.reduce((s, p) => s + Core.worth(p, quotes[p.sym] ? quotes[p.sym].price : p.entry), 0);
-  function buy(sym, amount, stops, how) {
+  function buy(sym, amount, { sl, tp }, how) {
     const price = quotes[sym].price, qty = amount * (1 - Core.FEE) / price;
     acc.cash = Math.max(0, acc.cash - amount);
-    acc.positions.push({ id: Date.now() + Math.random(), sym, qty, entry: price, cost: amount, t: Date.now(), how, tf: S.tf, sl: stops ? price - stops * Core.STOP : null, tp: stops ? price + stops * Core.TARGET : null });
+    acc.positions.push({ id: Date.now() + Math.random(), sym, qty, entry: price, cost: amount, t: Date.now(), how, tf: S.tf, sl, tp });
     persist();
   }
   function close(p, price, why) {
@@ -194,11 +194,42 @@
     persist();
   }
   function checkStops(sym, price) {
-    for (const p of acc.positions.filter(x => x.sym === sym && x.sl)) {
-      if (price <= p.sl) close(p, price, 'Стоп'); else if (price >= p.tp) close(p, price, 'Тейк');
+    for (const p of acc.positions.filter(x => x.sym === sym)) {
+      if (p.sl && price <= p.sl) close(p, price, 'Стоп'); else if (p.tp && price >= p.tp) close(p, price, 'Тейк');
     }
   }
   const say = (t, err) => { $('orderMsg').textContent = t; $('orderMsg').className = 'msg' + (err ? ' err' : ''); };
+
+  /* Стоп и тейк обычной сделки: по волатильности, свои (цена или процент) или без них. */
+  let refill = true; // поля ещё не заполнены примером для этой монеты
+  const ownMode = () => ['price', 'pct'].includes($('stopMode').value);
+  function orderLevels(price) {
+    const mode = $('stopMode').value;
+    if (mode === 'none') return { sl: null, tp: null };
+    if (mode !== 'auto') return Core.ownLevels(price, mode, $('ownSl').value, $('ownTp').value);
+    return S.an ? { sl: price - S.an.atr * Core.STOP, tp: price + S.an.atr * Core.TARGET } : { err: 'Стоп ещё не рассчитан: дождитесь загрузки графика.' };
+  }
+  const readAmount = () => Number($('amount').value.replace(/\s/g, '').replace(',', '.'));
+  function renderStops() {
+    const q = quotes[S.sym], mode = $('stopMode').value;
+    $('ownStops').hidden = !ownMode();
+    if (ownMode()) {
+      $('ownSlUnit').textContent = $('ownTpUnit').textContent = mode === 'pct' ? '%' : 'USDT';
+      if (refill && q && S.an) {
+        const sl = q.price - S.an.atr * Core.STOP, tp = q.price + S.an.atr * Core.TARGET;
+        $('ownSl').value = mode === 'pct' ? num((1 - sl / q.price) * 100, 2) : fmtPrice(sl);
+        $('ownTp').value = mode === 'pct' ? num((tp / q.price - 1) * 100, 2) : fmtPrice(tp);
+        refill = false;
+      }
+    }
+    const l = q && (mode !== 'auto' || S.an) ? orderLevels(q.price) : null, a = readAmount(), hint = $('stopHint');
+    hint.className = 'note' + (l && l.err ? ' down' : '');
+    if (!l || mode === 'none') { hint.textContent = mode === 'none' ? 'Сделку нужно будет закрыть вручную.' : ''; return; }
+    if (l.err) { hint.textContent = l.err; return; }
+    const cost = Number.isFinite(a) && a > 0 ? a : 0, qty = cost * (1 - Core.FEE) / q.price;
+    const line = (name, x) => (x == null ? `${name}: не задан` : `${name} ${fmtPrice(x)} (${pct(x / q.price - 1)}${cost ? `, ${signed(Core.worth({ qty, entry: q.price }, x) - cost)} USDT` : ''})`);
+    hint.innerHTML = line('Стоп', l.sl) + '<br>' + line('Тейк', l.tp);
+  }
 
   // ---------- отрисовка ----------
   let dirty = true;
@@ -227,12 +258,14 @@
     $('buy').textContent = 'Купить ' + S.sym; $('buy').disabled = !q;
     document.title = (q ? fmtPrice(q.price) + ' ' : '') + S.sym + ' · Фитиль';
   }
+  /* Цены стопа и тейка от прошлой монеты не подходят, проценты остаются. */
+  function newCoin() { say(''); if ($('stopMode').value !== 'pct') { refill = true; $('ownSl').value = $('ownTp').value = ''; } }
   const rows = {};
   for (const c of Object.keys(COINS)) {
     const b = rows[c] = document.createElement('button');
     b.className = 'market'; b.type = 'button';
     b.innerHTML = `<b>${c} <span class="sig"></span></b><span class="num p">—</span><small class="note">${COINS[c]}</small><small class="num d"></small>`;
-    b.onclick = () => { if (S.sym !== c) { S.sym = c; say(''); open(); } };
+    b.onclick = () => { if (S.sym !== c) { S.sym = c; newCoin(); open(); } };
     $('markets').append(b);
   }
   function renderMarkets() {
@@ -338,14 +371,14 @@
   /* Сделки текущей монеты для подсветки зон на графике. */
   function boxes() {
     const mine = acc.positions.concat(acc.history).filter(p => p.sym === S.sym), now = quotes[S.sym];
-    return Bot.trades(S.sym).concat(mine).filter(p => p.sl && p.tp).map(p => {
+    return Bot.trades(S.sym).concat(mine).filter(p => p.sl || p.tp).map(p => {
       const open = p.exit == null, exit = open ? (now ? now.price : p.entry) : p.exit;
       return { side: p.side || 'long', t0: open ? p.t : p.in, t1: open ? null : p.t, entry: p.entry, exit, sl: p.sl, tp: p.tp, label: open ? `${p.side === 'short' ? 'Шорт' : 'Лонг'} ${fmtPrice(p.entry)}, ${pct(Core.worth(p, exit) / p.cost - 1)}` : '' };
     });
   }
   function frame() {
     if (!dirty) return; dirty = false;
-    renderHead(); renderMarkets(); renderAccount(); Bot.render(); renderPositions();
+    renderHead(); renderMarkets(); renderAccount(); Bot.render(); renderPositions(); renderStops();
     if (S.k.length) {
       chart.opts = { ema: $('showEma').checked, bb: $('showBb').checked, sig: $('showSig').checked };
       chart.boxes = $('showBoxes').checked ? boxes() : [];
@@ -359,7 +392,8 @@
   function show(sym, tf) {
     const newTf = S.tf !== tf;
     if (S.sym === sym && !newTf) { chart.reset(); return; }
-    S.sym = sym; S.tf = tf; say('');
+    if (S.sym !== sym) newCoin(); say('');
+    S.sym = sym; S.tf = tf;
     document.querySelectorAll('#intervals button').forEach(x => x.setAttribute('aria-pressed', x.dataset.tf === tf));
     if (newTf) for (const c in scan) delete scan[c];
     open(); if (newTf) runScan();
@@ -384,17 +418,21 @@
   };
   $('grip').onkeydown = e => { const d = { ArrowDown: 30, ArrowUp: -30 }[e.key]; if (d) { e.preventDefault(); setHeight($('chartWrap').offsetHeight + d); } };
   $('retrain').onclick = () => train(trainSeed + 1);
-  $('quick').onclick = e => { const p = e.target.dataset.p; if (p) $('amount').value = (Math.floor(acc.cash * p) / 100).toFixed(2).replace('.', ','); };
+  $('quick').onclick = e => { const p = e.target.dataset.p; if (p) { $('amount').value = (Math.floor(acc.cash * p) / 100).toFixed(2).replace('.', ','); dirty = true; } };
   $('order').onsubmit = e => {
     e.preventDefault();
-    const a = Number($('amount').value.replace(/\s/g, '').replace(',', '.'));
+    const a = readAmount();
     if (!Number.isFinite(a) || a < 10) return say('Введите сумму от 10 USDT.', true);
     if (a > acc.cash + 0.005) return say(`Не хватает денег: свободно ${money(acc.cash)}.`, true);
-    const stops = $('useStops').checked;
-    if (stops && !S.an) return say('Стоп ещё не рассчитан: дождитесь загрузки графика.', true);
-    buy(S.sym, Math.min(a, acc.cash), stops ? S.an.atr : null, 'manual');
-    say(`Куплено ${S.sym} на ${money(a)}.`);
+    const l = orderLevels(quotes[S.sym].price);
+    if (l.err) return say(l.err, true);
+    buy(S.sym, Math.min(a, acc.cash), l, 'manual');
+    say(`Куплено ${S.sym} на ${money(a)}.` + (l.sl ? ` Стоп ${fmtPrice(l.sl)}.` : '') + (l.tp ? ` Тейк ${fmtPrice(l.tp)}.` : ''));
   };
+  $('stopMode').value = store.get('stopMode', 'auto');
+  $('stopMode').onchange = () => { store.set('stopMode', $('stopMode').value); refill = true; $('ownSl').value = $('ownTp').value = ''; say(''); dirty = true; };
+  $('ownSl').oninput = $('ownTp').oninput = () => { refill = false; dirty = true; };
+  $('amount').oninput = () => { dirty = true; };
   $('positions').onclick = e => {
     const { close: id, bot, go, tf } = e.target.dataset, p = acc.positions.find(x => String(x.id) === id);
     if (p && quotes[p.sym]) close(p, quotes[p.sym].price, 'Вручную');

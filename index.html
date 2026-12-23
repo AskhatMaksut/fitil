@@ -8,7 +8,7 @@
 <title>Фитиль: криптосигналы и демо-торговля</title>
 <meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам и нейросети, демо-счёт на виртуальные деньги.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header class="top">
@@ -85,7 +85,13 @@
         <label for="amount">Сумма, USDT</label>
         <input id="amount" inputmode="decimal" autocomplete="off" value="1000">
         <div class="quick" id="quick"><button type="button" data-p="10">10 %</button><button type="button" data-p="25">25 %</button><button type="button" data-p="50">50 %</button><button type="button" data-p="100">Всё</button></div>
-        <label class="check"><input type="checkbox" id="useStops" checked> Стоп и цель по волатильности</label>
+        <label for="stopMode">Стоп и тейк</label>
+        <select id="stopMode"><option value="auto">По волатильности</option><option value="price">Свои: цена</option><option value="pct">Свои: процент</option><option value="none">Без стопа и тейка</option></select>
+        <div class="own" id="ownStops" hidden>
+          <label>Стоп, <span id="ownSlUnit"></span><input id="ownSl" inputmode="decimal" autocomplete="off" placeholder="нет" aria-describedby="stopHint"></label>
+          <label>Тейк, <span id="ownTpUnit"></span><input id="ownTp" inputmode="decimal" autocomplete="off" placeholder="нет" aria-describedby="stopHint"></label>
+        </div>
+        <p class="note" id="stopHint"></p>
         <button class="primary" id="buy" type="submit" disabled>Купить</button>
         <p class="msg" id="orderMsg" role="status"></p>
       </form>
@@ -174,11 +180,11 @@
   <p>Котировки Binance. Все сделки здесь виртуальные, с комиссией 0,1 %. Сигналы считаются автоматически и не являются инвестиционной рекомендацией: прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/core.js?v=3"></script>
-<script src="js/nn.js?v=3"></script>
-<script src="js/chart.js?v=3"></script>
-<script src="js/search.js?v=3"></script>
-<script src="js/bot.js?v=3"></script>
-<script src="js/app.js?v=3"></script>
+<script src="js/core.js?v=4"></script>
+<script src="js/nn.js?v=4"></script>
+<script src="js/chart.js?v=4"></script>
+<script src="js/search.js?v=4"></script>
+<script src="js/bot.js?v=4"></script>
+<script src="js/app.js?v=4"></script>
 </body>
 </html>
