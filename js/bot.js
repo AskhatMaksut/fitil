@@ -1,0 +1,303 @@
+/* ИИ-трейдер: обучает по нейросети на монету и сам торгует на общем демо-счёте (D.wallet).
+   Входит по рынку или лимитной заявкой, выходит по сигналу «продавать», стопу или цели. */
+(function () {
+  'use strict';
+  const START = 10000, HISTORY = 4000, MIN_CASH = 10;
+  const $ = id => document.getElementById(id);
+  let D, B, chart;               // зависимости страницы, счёт, график
+  let session = 0;               // меняется при каждом запуске и остановке: старые задачи видят это и прекращаются
+  let state = 'off', status = 'Остановлен', release = null;
+  let brains = {}, hist = null;  // монета → { k, model, view, past }
+
+  const fresh = () => ({ running: false, tf: '15m', size: 0.1, style: 'medium', entry: 'now', dir: 'both', max: 1, reentry: true, custom: null, positions: [], orders: [], history: [], blocked: {}, curve: [], startedAt: null });
+  const NO_CASH = 'Нет свободных денег', SIDE = { long: 'Лонг', short: 'Шорт' };
+  const STYLE_NAME = { short: 'Короткий', medium: 'Средний', long: 'Длинный', run: 'Очень длинный', tight: 'Близкий' };
+  const settings = () => ({ size: +$('botSize').value, style: $('botStyle').value, entry: $('botEntry').value, dir: $('botDir').value, max: +$('botMax').value, reentry: $('botRe').checked });
+  /* В режиме «сразу по рынку» для покупки хватает небольшого перевеса в сторону роста. */
+  function entryAction(value, entry) {
+    const exit = B.custom ? B.custom.th : Core.THRESHOLD, th = !B.custom && entry === 'now' ? Core.NOW_THRESHOLD : exit;
+    return value >= th ? 'buy' : value <= -th ? 'sell' : 'wait';
+  }
+  const valueOf = votes => Core.combine(votes, B.custom ? B.custom.source : 'mix');
+  const priceOf = p => (D.quotes[p.sym] ? D.quotes[p.sym].price : p.entry);
+  /* Стоимость открытых позиций ИИ и его общий PnL: закрытые сделки плюс открытые. */
+  const worth = () => B.positions.reduce((s, p) => s + Core.worth(p, priceOf(p)), 0);
+  const pnl = () => B.history.reduce((s, x) => s + x.pnl, 0) + worth() - B.positions.reduce((s, p) => s + p.cost, 0);
+  const save = () => { D.store.set('bot', B); D.touch(); };
+  const setStatus = t => { status = t; D.touch(); };
+
+  function point() {
+    B.curve.push({ t: Date.now(), v: pnl() });
+    if (B.curve.length > 1500) B.curve = B.curve.filter((_, i) => i % 2 === 0 || i === B.curve.length - 1);
+  }
+
+  // ---------- сделки ----------
+  function enter(sym, side, price, atr) {
+    const amount = Math.min(D.wallet.cash(), D.wallet.equity() * B.size);
+    if (amount < MIN_CASH) return NO_CASH;
+    D.wallet.add(-amount);
+    B.positions.push({ sym, side, qty: amount * (1 - Core.FEE) / price, entry: price, cost: amount, t: Date.now(), tf: B.tf, style: B.style, ...Core.levels(price, atr, B.style, side) });
+    point(); save();
+    return side === 'long' ? 'Открыл лонг' : 'Открыл шорт';
+  }
+  function exit(p, price, why) {
+    const got = Core.worth(p, price);
+    D.wallet.add(got); B.positions = B.positions.filter(x => x !== p);
+    B.history.unshift({ sym: p.sym, side: p.side || 'long', tf: p.tf || B.tf, sl: p.sl, tp: p.tp, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, in: p.t, t: Date.now(), why });
+    point(); save();
+  }
+  function onQuote(sym, price) {
+    if (!B || state !== 'on') return;
+    const o = B.orders.find(x => x.sym === sym), p = B.positions.find(x => x.sym === sym);
+    if (o && Date.now() > o.until) { dropOrder(sym); manage(sym, price); fill(); return; }
+    if (o && !p && (o.side === 'long' ? price <= o.price : price >= o.price)) {
+      dropOrder(sym); note(sym, enter(sym, o.side, price, o.atr)); return;
+    }
+    if (!p) return;
+    const d = p.side === 'short' ? -1 : 1, why = d * (price - p.sl) <= 0 ? 'Стоп' : d * (price - p.tp) >= 0 ? 'Тейк' : null;
+    if (!why) return;
+    exit(p, price, why);
+    // без повторного входа новое место заполнится только на следующей свече и другой монетой
+    if (B.reentry) { manage(sym, price); fill(); } else { B.blocked[sym] = p.side || 'long'; note(sym, 'Ждёт нового сигнала после закрытия'); }
+  }
+  const dropOrder = sym => { B.orders = B.orders.filter(x => x.sym !== sym); };
+  const note = (sym, did) => { if (brains[sym] && brains[sym].view) brains[sym].view.did = did; };
+
+  /* Пересчитывает оценку по последней закрытой свече и ведёт открытую позицию. price — свежая цена. */
+  function decide(sym, price) {
+    const b = brains[sym], k = b.k, i = k.length - 1, ind = Core.indicators(k), p = b.model.predict(k, ind, i);
+    b.view = { p, votes: Core.score(k, ind, i, p).votes, atr: ind.atr[i], t: k[i].t, did: '' };
+    manage(sym, price);
+  }
+  /* Закрывает позицию или снимает заявку, если сигнал развернулся. Новых сделок не открывает: это делает fill. */
+  function manage(sym, price) {
+    const v = brains[sym] && brains[sym].view;
+    if (!v) return;
+    v.value = valueOf(v.votes); v.action = entryAction(v.value, B.entry);
+    v.side = v.action === 'buy' && B.dir !== 'short' ? 'long' : v.action === 'sell' && B.dir !== 'long' ? 'short' : null;
+    // закрываем раньше стопа и тейка только по сильному сигналу против позиции
+    const strong = entryAction(v.value, 'signal'), against = strong === 'buy' ? 'short' : strong === 'sell' ? 'long' : null;
+    const pos = B.positions.find(x => x.sym === sym), order = B.orders.find(x => x.sym === sym);
+    if (B.blocked[sym] && B.blocked[sym] !== v.side) delete B.blocked[sym];
+    if (pos) {
+      if ((pos.side || 'long') !== against) { v.did = 'Держит ' + (pos.side === 'short' ? 'шорт' : 'лонг'); return; }
+      exit(pos, price, 'Сигнал'); v.did = 'Закрыл по сигналу'; return;
+    }
+    const lean = v.action === 'buy' ? 'long' : v.action === 'sell' ? 'short' : null;
+    if (order && (!lean || order.side === lean)) { v.did = orderText(order); return; }
+    if (order) dropOrder(sym);
+    v.did = v.side ? '' : v.action === 'sell' ? 'Падение, а шорт выключен' : v.action === 'buy' ? 'Рост, а лонг выключен' : 'Ждёт сигнала';
+  }
+  /* Занимает свободные места самыми сильными сигналами. Пока мест нет, новых сделок не будет.
+     Заявка тоже занимает место. */
+  function fill() {
+    const views = Object.entries(brains).filter(([s, b]) => b.view && D.quotes[s]), newest = Math.max(...views.map(([, b]) => b.view.t));
+    const free = views.filter(([s, { view: v }]) => v.side && v.t === newest && !B.positions.some(p => p.sym === s) && !B.orders.some(o => o.sym === s))
+      .sort((a, b) => Math.abs(b[1].view.value) - Math.abs(a[1].view.value));
+    for (const [sym, { view: v }] of free) {
+      const price = D.quotes[sym].price;
+      if (B.blocked[sym] === v.side) v.did = 'Ждёт нового сигнала после закрытия';
+      else if (B.positions.length + B.orders.length >= B.max) v.did = 'Ждёт, пока закроется другая позиция';
+      else if (B.entry === 'limit') {
+        const order = { sym, side: v.side, price: price - (v.side === 'long' ? 1 : -1) * Core.LIMIT_GAP * v.atr, atr: v.atr, until: Date.now() + Core.LIMIT_LIFE * D.MS[B.tf] };
+        B.orders.push(order); v.did = orderText(order); save();
+      } else v.did = enter(sym, v.side, price, v.atr);
+    }
+  }
+  const orderText = o => `Заявка: ${o.side === 'short' ? 'шорт' : 'лонг'} от ${D.fmtPrice(o.price)}`;
+
+  /* Как выбранный вход сработал бы на тестовом отрезке при каждом из трёх стилей. */
+  function review() {
+    const list = Object.values(brains);
+    if (!list.length) { hist = null; return; }
+    hist = Object.keys(STYLE_NAME).map(style => {
+      const bts = list.map(({ past: h }) => Core.backtest(h.k, i => entryAction(valueOf(h.votes[i]), B.entry), h.from, { atrAt: i => h.atr[i], style, reentry: B.reentry, limit: B.entry === 'limit', long: B.dir !== 'short', short: B.dir !== 'long', exitAt: i => entryAction(valueOf(h.votes[i]), 'signal') }));
+      const closed = bts.flatMap(x => x.trades.filter(t => t.out != null)), avg = f => bts.reduce((s, x) => s + f(x), 0) / bts.length;
+      return { style, shorts: closed.filter(t => t.side === 'short').length, n: closed.length, win: closed.length ? closed.filter(t => t.pnl > 0).length / closed.length : null, ret: avg(x => x.ret), hold: avg(x => x.holdRet), days: Math.round(avg(x => (x.equity[x.equity.length - 1].t - x.equity[0].t) / 864e5)) };
+    });
+  }
+
+  /* Настройки меняются на ходу: старые заявки снимаются, открытые позиции сохраняют свои стоп и цель. */
+  function change(e) {
+    // найденная стратегия проверялась целиком, поэтому правка любой её части возвращает обычный режим
+    if (e && !['botSize', 'botMax'].includes(e.target.id)) B.custom = null;
+    Object.assign(B, settings(), { orders: [] });
+    B.blocked = {};
+    if (state === 'on') { review(); for (const s in brains) if (D.quotes[s]) manage(s, D.quotes[s].price); fill(); }
+    save();
+  }
+
+  // ---------- работа ----------
+  async function prepare(sym) {
+    const all = await D.klines(sym, B.tf, HISTORY), k = all.slice(0, -1);
+    if (k.length < 600) throw new Error('короткая история');
+    const me = session, model = await NN.train(k, Core.indicators(k), { cancelled: () => me !== session });
+    if (!model) return null;
+    const ind = Core.indicators(k);
+    const votes = [];
+    for (let i = model.testFrom; i < k.length; i++) votes[i] = Core.score(k, ind, i, model.predict(k, ind, i)).votes;
+    return { k, model, past: { k, votes, atr: ind.atr, from: model.testFrom } };
+  }
+
+  /* Подтягивает новые закрытые свечи. Последняя свеча ответа ещё не закрыта. */
+  async function refresh(sym, me) {
+    const b = brains[sym], last = b.k[b.k.length - 1].t, step = D.MS[B.tf];
+    if (Date.now() < last + 2 * step) return;
+    const need = Math.ceil((Date.now() - last) / step) + 3;
+    if (need > 900) { const nb = await prepare(sym); if (nb && me === session) { brains[sym] = nb; decide(sym, nb.k[nb.k.length - 1].c); } return; }
+    const part = await D.klines(sym, B.tf, need);
+    if (me !== session) return;
+    const add = part.slice(0, -1).filter(c => c.t > last);
+    if (!add.length) return;
+    b.k = b.k.concat(add); decide(sym, part[part.length - 1].c);
+  }
+
+  async function start() {
+    if (state !== 'off') return;
+    state = 'prep'; const me = ++session; setStatus('Запускается…');
+    if (!await lock()) { state = 'off'; setStatus('ИИ уже торгует в другой вкладке'); return; }
+    if (me !== session) { unlock(); return; }
+    B = Object.assign(fresh(), D.store.get('bot', {}), settings(), { tf: $('botTf').value, orders: [], running: true });
+    if (!B.startedAt) B.startedAt = Date.now();
+    save(); brains = {}; hist = null;
+    const failed = [];
+    for (const [i, sym] of D.coins.entries()) {
+      setStatus(`Обучает нейросеть для ${sym}: ${i + 1} из ${D.coins.length}`);
+      try {
+        const b = await prepare(sym);
+        if (me !== session) return;
+        if (b) brains[sym] = b;
+      } catch { if (me !== session) return; failed.push(sym); }
+    }
+    const ready = Object.keys(brains);
+    if (!ready.length) {
+      // позиции не трогаем: без котировок их нельзя честно закрыть
+      session++; state = 'off'; B.running = false; save(); unlock(); setStatus('Не удалось загрузить котировки. Проверьте интернет и запустите ещё раз'); return;
+    }
+    review();
+    if (!B.curve.length) B.curve.push({ t: Date.now(), v: 0 });
+    state = 'on';
+    for (const s of ready) if (D.quotes[s]) { onQuote(s, D.quotes[s].price); decide(s, D.quotes[s].price); }
+    fill(); save();
+    setStatus(`Торгует, монет под наблюдением: ${ready.length}` + (failed.length ? `. Не загрузились: ${failed.join(', ')}` : ''));
+    loop(me);
+  }
+
+  async function loop(me) {
+    while (me === session) {
+      await new Promise(r => setTimeout(r, 10000));
+      let fresh = false; // появилась новая закрытая свеча
+      for (const sym in brains) {
+        if (me !== session) return;
+        const seen = brains[sym].view && brains[sym].view.t;
+        try { await refresh(sym, me); if (brains[sym].view && brains[sym].view.t !== seen) fresh = true; } catch { /* нет связи: повторим через 10 секунд */ }
+      }
+      if (me !== session) return;
+      if (fresh) fill();
+      if (!B.curve.length || Date.now() - B.curve[B.curve.length - 1].t > 60000) point();
+      save();
+    }
+  }
+
+  function stop() {
+    if (B.positions.some(p => !D.quotes[p.sym])) { setStatus('Нет цен для закрытия позиций. Подождите несколько секунд и остановите ещё раз'); return; }
+    session++; state = 'off'; B.running = false; B.orders = [];
+    for (const p of [...B.positions]) exit(p, priceOf(p), 'Остановка');
+    save(); unlock(); setStatus('Остановлен');
+  }
+
+  /* Одновременно торгует только одна вкладка, иначе сделки задвоятся. */
+  function lock() {
+    if (!navigator.locks) return Promise.resolve(true);
+    return new Promise(ok => {
+      navigator.locks.request('fitil.bot', { ifAvailable: true }, l => {
+        if (!l) { ok(false); return; }
+        return new Promise(r => { release = r; ok(true); });
+      }).catch(() => ok(true));
+    });
+  }
+  function unlock() { if (release) release(); release = null; }
+
+  // ---------- отрисовка ----------
+  let shown = '';
+  function render() {
+    if (!B) return;
+    const off = state === 'off', total = pnl(), h = B.history, wins = h.filter(x => x.pnl > 0);
+    const done = h.reduce((s, x) => s + x.pnl, 0), loss = h.filter(x => x.pnl <= 0).reduce((s, x) => s - x.pnl, 0), gain = wins.reduce((s, x) => s + x.pnl, 0);
+    $('botState').textContent = status;
+    $('botTop').textContent = off ? 'выключен' : D.signed(total) + ' USDT'; $('botTop').className = 'num ' + (off ? '' : D.cls(total));
+    for (const id of ['botRun', 'botRun2']) { $(id).textContent = off ? 'Запустить торговлю с ИИ' : 'Остановить ИИ'; $(id).className = 'primary' + (off ? '' : ' stop'); }
+    $('botState2').textContent = off ? 'ИИ: ' + status.toLowerCase() : `ИИ: ${status}`;
+    $('botTf').disabled = !off;
+    $('botCustom').textContent = B.custom ? `Найденная стратегия: ${B.custom.text}.` : '';
+    $('botPnl').innerHTML = `<span class="${D.cls(total)}">${D.signed(total)}</span> <small>USDT</small>`;
+    $('botPnlNote').textContent = `PnL сделок ИИ (${D.pct(total / START)} от начального счёта)` + (B.startedAt ? `, с ${D.when(B.startedAt)}` : '');
+    const st = [
+      ['Винрейт', h.length ? D.num(wins.length / h.length * 100, 0) + ' %' : '—', 0],
+      ['Закрыто сделок', h.length ? `${h.length} (${wins.length} в плюс)` : '0', 0],
+      ['Открыто сейчас', `${B.positions.length} из ${B.max}` + (B.orders.length ? ` (заявок ${B.orders.length})` : ''), 0],
+      ['Закрытый PnL', D.signed(done), done],
+      ['Открытый PnL', D.signed(total - done), total - done],
+      ['Прибыль / убыток', loss > 0 ? D.num(gain / loss, 2) : '—', 0]
+    ];
+    $('botStats').innerHTML = st.map(s => `<div><dt>${s[0]}</dt><dd class="${D.cls(s[2])}">${s[1]}</dd></div>`).join('');
+
+    const key = JSON.stringify([B.positions.map(p => p.sym + p.t), h.length, h[0] && h[0].t, Object.entries(brains).map(([s, b]) => [s, b.view]), hist, B.style, B.custom]);
+    if (key !== shown) {
+      shown = key;
+      D.table($('botHist'), hist ? [`Проверка на истории, ${hist[0].days} дн.`, 'Сделок', 'Винрейт', 'Результат'] : [],
+        hist ? hist.map(x => [(x.style === B.style ? '<b>' + STYLE_NAME[x.style] + ' тейк</b> (выбран)' : STYLE_NAME[x.style] + ' тейк'), x.n, x.win == null ? '—' : D.num(x.win * 100, 0) + ' %', D.colored(x.ret, D.pct(x.ret, 1))]).concat([['Купить и держать', '—', '—', D.colored(hist[0].hold, D.pct(hist[0].hold, 1))]]) : [],
+        'После запуска здесь появится, сколько выбранный способ заработал бы на недавней истории.');
+      D.table($('botView'), ['Монета', 'Вероятность роста', 'Общая оценка', 'Сигнал', 'Решение ИИ'],
+        Object.entries(brains).filter(([, b]) => b.view).map(([s, { view: v }]) => [s, D.num(v.p * 100, 0) + ' %', D.signed(v.value, 0), `<span class="${{ buy: 'up', sell: 'down', wait: '' }[v.action]}">${{ buy: 'Рост', sell: 'Падение', wait: 'Неясно' }[v.action]}</span>`, v.did]),
+        'Появится после запуска.');
+    }
+    const c = B.curve.concat({ t: Date.now(), v: total });
+    chart.set([{ name: 'PnL', color: 'a', v: c.map(x => x.v) }], i => D.when(c[i].t));
+  }
+
+  function init(deps) {
+    D = deps; D.MS['5m'] = 3e5;
+    B = Object.assign(fresh(), D.store.get('bot', {}));
+    if (B.cash != null) { // раньше у ИИ был отдельный счёт: переносим его результат и открытые сделки на общий
+      D.wallet.add(B.cash - START); delete B.cash; save();
+    }
+    chart = new Charts.LineChart($('botChart'), { fmt: v => D.num(v, 2) });
+    $('botTf').value = B.tf; $('botSize').value = String(B.size);
+    $('botStyle').value = B.style; $('botEntry').value = B.entry; $('botDir').value = B.dir; $('botMax').value = String(B.max); $('botRe').checked = B.reentry;
+    for (const id of ['botSize', 'botStyle', 'botEntry', 'botDir', 'botMax', 'botRe']) $(id).onchange = change;
+    $('botTf').onchange = () => { B.custom = null; save(); };
+    $('botRun').onclick = $('botRun2').onclick = () => (state === 'off' ? start() : stop());
+    if (B.running) start(); // страницу перезагрузили во время торговли
+  }
+
+  /* Для страницы: открытые позиции, сделки монеты для подсветки на графике и закрытие вручную. */
+  const history = () => (B ? B.history : []);
+  /* Общий сброс счёта: ИИ останавливается, его сделки и история удаляются. */
+  function reset() {
+    session++; state = 'off'; unlock(); setStatus('Остановлен');
+    B = Object.assign(fresh(), settings(), { tf: $('botTf').value, custom: B.custom }); hist = null; brains = {}; save();
+  }
+  /* Другая вкладка изменила сделки ИИ: показываем их, если сами не торгуем. */
+  function sync() { if (state === 'off') { B = Object.assign(fresh(), D.store.get('bot', {})); D.touch(); } }
+  const positions = () => (B ? B.positions : []);
+  const trades = sym => (B ? B.positions.concat(B.history.slice(0, 200)).filter(x => x.sym === sym) : []);
+  function closeOne(sym) {
+    const p = B.positions.find(x => x.sym === sym);
+    if (!p || !D.quotes[sym]) return;
+    B.blocked[sym] = p.side || 'long'; exit(p, D.quotes[sym].price, 'Вручную'); note(sym, 'Закрыто вами, ждёт нового сигнала');
+  }
+
+  /* Запускает найденную стратегию. Если ИИ уже торгует, он сначала закрывает свои позиции. */
+  function use(s) {
+    if (state !== 'off') {
+      if (!confirm('ИИ закроет открытые позиции и начнёт торговать новой стратегией. Продолжить?')) return;
+      stop(); if (state !== 'off') return;
+    }
+    $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = true;
+    Object.assign(B, settings(), { tf: s.tf, custom: { source: s.source, th: s.th, text: Search.describe(s) } });
+    save(); start();
+  }
+
+  window.Bot = { use, init, render, onQuote, worth: () => (B ? worth() : 0), positions, history, reset, sync, trades, closeOne, timeframe: () => B.tf, redraw: () => chart && chart.draw() };
+})();
