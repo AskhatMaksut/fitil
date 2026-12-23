@@ -177,7 +177,7 @@
     drawBox(g, b, X, Y, st, C, pw) {
       const { x0, xe, x1 } = this.boxX(b, X, st, pw), e = Y(b.entry), out = Y(b.exit);
       const zone = (y, col, xb, a) => { g.globalAlpha = a; g.fillStyle = col; g.fillRect(x0, Math.min(e, y), xb - x0, Math.abs(y - e)); };
-      if (b.tp) zone(Y(b.tp), C.up, x1, .2); if (b.sl) zone(Y(b.sl), C.down, x1, .2);
+      if (b.tp) zone(Y(b.tp), C.up, x1, .2); if (b.sl && (b.side === 'short' ? b.sl > b.entry : b.sl < b.entry)) zone(Y(b.sl), C.down, x1, .2); // стоп в плюсе рисуется только линией
       const win = b.side === 'short' ? b.exit < b.entry : b.exit > b.entry;
       zone(out, win ? C.up : C.down, xe, .22);
       g.globalAlpha = 1; g.lineWidth = 1;

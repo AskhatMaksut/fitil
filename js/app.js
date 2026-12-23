@@ -180,10 +180,10 @@
   // ---------- демо-счёт ----------
   const persist = () => { store.set('account', acc); dirty = true; };
   const equity = () => acc.cash + Bot.worth() + acc.positions.reduce((s, p) => s + Core.worth(p, quotes[p.sym] ? quotes[p.sym].price : p.entry), 0);
-  function buy(sym, amount, { sl, tp }, how) {
+  function buy(sym, amount, { sl, tp, mv }, how) {
     const price = quotes[sym].price, qty = amount * (1 - Core.FEE) / price;
     acc.cash = Math.max(0, acc.cash - amount);
-    acc.positions.push({ id: Date.now() + Math.random(), sym, qty, entry: price, cost: amount, t: Date.now(), how, tf: S.tf, sl, tp });
+    acc.positions.push({ id: Date.now() + Math.random(), sym, qty, entry: price, cost: amount, t: Date.now(), how, tf: S.tf, sl, tp, mv });
     persist();
   }
   function close(p, price, why, t = Date.now()) {
@@ -197,7 +197,7 @@
      Монета из stale не проверяется по живой цене, пока её пропущенные свечи не просмотрены. */
   const GAP = 180000, stale = new Map(); let seen = store.get('seen', 0), seenSaved = 0, recovering = false;
   const away = { n: 0, pnl: 0 };
-  function markStale() { for (const p of acc.positions) if ((p.sl || p.tp) && !stale.has(p.sym)) stale.set(p.sym, seen); }
+  function markStale() { for (const p of acc.positions) if ((p.sl || p.tp || p.mv) && !stale.has(p.sym)) stale.set(p.sym, seen); }
   function alive() {
     const now = Date.now();
     if (seen && now - seen > GAP) { markStale(); recover(); }
@@ -208,7 +208,7 @@
     if (recovering) return;
     recovering = true;
     for (const [sym, since] of [...stale]) {
-      const list = acc.positions.filter(p => p.sym === sym && (p.sl || p.tp)), now = Date.now();
+      const list = acc.positions.filter(p => p.sym === sym && (p.sl || p.tp || p.mv)), now = Date.now();
       try {
         if (list.length) {
           // до времени открытия сделки смотреть нечего
@@ -216,8 +216,8 @@
           const [tf, ms] = gap <= 14 * 864e5 ? ['1m', 6e4] : gap <= 90 * 864e5 ? ['5m', 3e5] : ['15m', 9e5];
           const k = await klines(sym, tf, Math.ceil(gap / ms) + 2);
           for (const { id } of list) {
-            const p = acc.positions.find(x => x.id === id), hit = p && Core.firstHit(k, p, Math.max(from, p.t));
-            if (!hit) continue;
+            const p = acc.positions.find(x => x.id === id), hit = p && Core.firstHit(k, p, Math.max(from, p.t, p.mt || 0));
+            if (!hit) { if (p) persist(); continue; }
             close(p, hit.price, hit.why, Math.min(hit.t + ms - 1, Date.now()));
             away.n++; away.pnl += acc.history[0].pnl;
           }
@@ -232,7 +232,8 @@
   function checkStops(sym, price) {
     if (stale.has(sym)) return;
     for (const p of acc.positions.filter(x => x.sym === sym)) {
-      if (p.sl && price <= p.sl) close(p, price, 'Стоп'); else if (p.tp && price >= p.tp) close(p, price, 'Тейк');
+      if (Core.moveStop(p, price)) { p.mt = Date.now(); persist(); }
+      if (p.sl && price <= p.sl) close(p, price, Core.stopName(p)); else if (p.tp && price >= p.tp) close(p, price, 'Тейк');
     }
   }
   const say = (t, err) => { $('orderMsg').textContent = t; $('orderMsg').className = 'msg' + (err ? ' err' : ''); };
@@ -246,6 +247,9 @@
     if (mode !== 'auto') return Core.ownLevels(price, mode, $('ownSl').value, $('ownTp').value);
     return S.an ? { sl: price - S.an.atr * Core.STOP, tp: price + S.an.atr * Core.TARGET } : { err: 'Стоп ещё не рассчитан: дождитесь загрузки графика.' };
   }
+  let fillMove = true, moveOwn = false; // перенос: пора подставить пример; поля правил человек
+  const moveUnit = () => ($('stopMode').value === 'pct' ? 'pct' : 'price');
+  const orderMove = (price, l) => ($('moveOn').checked ? Core.ownMove(price, moveUnit(), $('moveAt').value, $('moveTo').value, l) : { mv: null });
   const readAmount = () => Number($('amount').value.replace(/\s/g, '').replace(',', '.'));
   function renderStops() {
     const q = quotes[S.sym], mode = $('stopMode').value;
@@ -261,11 +265,30 @@
     }
     const l = q && (mode !== 'auto' || S.an) ? orderLevels(q.price) : null, a = readAmount(), hint = $('stopHint');
     hint.className = 'note' + (l && l.err ? ' down' : '');
+    renderMove(q, l);
     if (!l || mode === 'none') { hint.textContent = mode === 'none' ? 'Сделку нужно будет закрыть вручную.' : ''; return; }
     if (l.err) { hint.textContent = l.err; return; }
     const cost = Number.isFinite(a) && a > 0 ? a : 0, qty = cost * (1 - Core.FEE) / q.price;
     const line = (name, x) => (x == null ? `${name}: не задан` : `${name} ${fmtPrice(x)} (${pct(x / q.price - 1)}${cost ? `, ${signed(Core.worth({ qty, entry: q.price }, x) - cost)} USDT` : ''})`);
     hint.innerHTML = line('Стоп', l.sl) + '<br>' + line('Тейк', l.tp);
+  }
+
+  function renderMove(q, l) {
+    const on = $('moveOn').checked, hint = $('moveHint'), pc = moveUnit() === 'pct';
+    $('moveBox').hidden = !on; hint.textContent = ''; hint.className = 'note';
+    if (!on || !q) return;
+    $('moveAtUnit').textContent = $('moveToUnit').textContent = pc ? '%' : 'USDT';
+    if (!l || l.err) return;
+    if (fillMove && (l.tp || S.an)) {
+      // пример: половина пути до тейка, новый стоп в безубыток
+      const mv = Core.breakEven(q.price, l.tp || q.price + S.an.atr * Core.TARGET, 0.5) || { at: q.price * 1.005, to: q.price };
+      const show = x => (pc ? num((x / q.price - 1) * 100, 2) : fmtPrice(x));
+      $('moveAt').value = show(mv.at); $('moveTo').value = show(mv.to); fillMove = false;
+    }
+    const m = orderMove(q.price, l), a = readAmount();
+    if (m.err) { hint.textContent = m.err; hint.className = 'note down'; return; }
+    const got = a > 0 ? Core.worth({ qty: a * (1 - Core.FEE) / q.price, entry: q.price }, m.mv.to) - a : null;
+    hint.textContent = `Когда цена дойдёт до ${fmtPrice(m.mv.at)} (${pct(m.mv.at / q.price - 1)}), стоп встанет на ${fmtPrice(m.mv.to)}` + (got == null ? '.' : `: сделка закроется с результатом около ${signed(got)} USDT.`);
   }
 
   // ---------- отрисовка ----------
@@ -296,7 +319,8 @@
     document.title = (q ? fmtPrice(q.price) + ' ' : '') + S.sym + ' · Фитиль';
   }
   /* Цены стопа и тейка от прошлой монеты не подходят, проценты остаются. */
-  function newCoin() { say(''); if ($('stopMode').value !== 'pct') { refill = true; $('ownSl').value = $('ownTp').value = ''; } }
+  function newCoin() { say(''); if ($('stopMode').value !== 'pct') { refill = true; $('ownSl').value = $('ownTp').value = ''; clearMove(); } }
+  function clearMove() { fillMove = true; moveOwn = false; $('moveAt').value = $('moveTo').value = ''; }
   const rows = {};
   for (const c of Object.keys(COINS)) {
     const b = rows[c] = document.createElement('button');
@@ -387,14 +411,14 @@
   let shownPos = null;
   function renderPositions() {
     const list = Bot.positions().map(p => ({ p, key: 'b' + p.sym, bot: true })).concat(acc.positions.map(p => ({ p, key: 'm' + p.id })));
-    const key = list.map(x => x.key + x.p.t).join() + '|' + S.sym;
+    const key = list.map(x => x.key + x.p.t + (x.p.moved ? 'm' : '')).join() + '|' + S.sym;
     if (key !== shownPos) {
       shownPos = key;
       table($('positions'), ['Монета', 'Сторона', 'Кто', 'Вложено', 'Вход', 'Сейчас', 'Стоп', 'Тейк', 'PnL', ''],
         list.map(({ p, key: id, bot }) => [
           goButton(p, bot ? Bot.timeframe() : p.tf),
           sideText(p), bot ? 'ИИ' : 'Вы', num(p.cost, 2), fmtPrice(p.entry),
-          `<span data-now="${id}"></span>`, p.sl ? fmtPrice(p.sl) : '—', p.tp ? fmtPrice(p.tp) : '—', `<span data-pnl="${id}"></span>`,
+          `<span data-now="${id}"></span>`, (p.sl ? fmtPrice(p.sl) : '—') + (p.mv ? `<br><small class="note">станет ${fmtPrice(p.mv.to)} при ${fmtPrice(p.mv.at)}</small>` : p.moved ? '<br><small class="note">перенесён</small>' : ''), p.tp ? fmtPrice(p.tp) : '—', `<span data-pnl="${id}"></span>`,
           `<button class="ghost" type="button" ${bot ? `data-bot="${p.sym}"` : `data-close="${p.id}"`}>Закрыть</button>`]),
         'Открытых позиций пока нет.');
     }
@@ -463,12 +487,16 @@
     if (a > acc.cash + 0.005) return say(`Не хватает денег: свободно ${money(acc.cash)}.`, true);
     const l = orderLevels(quotes[S.sym].price);
     if (l.err) return say(l.err, true);
-    buy(S.sym, Math.min(a, acc.cash), l, 'manual');
-    say(`Куплено ${S.sym} на ${money(a)}.` + (l.sl ? ` Стоп ${fmtPrice(l.sl)}.` : '') + (l.tp ? ` Тейк ${fmtPrice(l.tp)}.` : ''));
+    const m = orderMove(quotes[S.sym].price, l);
+    if (m.err) return say(m.err, true);
+    buy(S.sym, Math.min(a, acc.cash), { ...l, mv: m.mv }, 'manual');
+    say(`Куплено ${S.sym} на ${money(a)}.` + (l.sl ? ` Стоп ${fmtPrice(l.sl)}.` : '') + (l.tp ? ` Тейк ${fmtPrice(l.tp)}.` : '') + (m.mv ? ` Стоп переедет на ${fmtPrice(m.mv.to)} при цене ${fmtPrice(m.mv.at)}.` : ''));
   };
   $('stopMode').value = store.get('stopMode', 'auto');
-  $('stopMode').onchange = () => { store.set('stopMode', $('stopMode').value); refill = true; $('ownSl').value = $('ownTp').value = ''; say(''); dirty = true; };
-  $('ownSl').oninput = $('ownTp').oninput = () => { refill = false; dirty = true; };
+  $('stopMode').onchange = () => { store.set('stopMode', $('stopMode').value); refill = true; $('ownSl').value = $('ownTp').value = ''; clearMove(); say(''); dirty = true; };
+  $('ownSl').oninput = $('ownTp').oninput = () => { refill = false; if (!moveOwn) fillMove = true; dirty = true; };
+  $('moveAt').oninput = $('moveTo').oninput = () => { moveOwn = true; dirty = true; };
+  $('moveOn').onchange = () => { clearMove(); say(''); dirty = true; };
   $('amount').oninput = () => { dirty = true; };
   $('positions').onclick = e => {
     const { close: id, bot, go, tf } = e.target.dataset, p = acc.positions.find(x => String(x.id) === id);

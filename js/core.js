@@ -138,9 +138,9 @@
   }
 
   /* Свои стоп и тейк для покупки. unit: 'price' — цены, 'pct' — проценты от цены входа. Пустое поле — без уровня. */
+  const readNum = t => { t = t.replace(/[\s%]/g, '').replace('−', '-').replace(',', '.'); return t ? Number(t) : null; };
   function ownLevels(price, unit, slText, tpText) {
-    const read = t => { t = t.replace(/[\s%]/g, '').replace('−', '-').replace(',', '.'); return t ? Number(t) : null; };
-    let sl = read(slText), tp = read(tpText);
+    let sl = readNum(slText), tp = readNum(tpText);
     for (const [v, name] of [[sl, 'Стоп'], [tp, 'Тейк']]) if (v != null && !Number.isFinite(v)) return { err: name + ': введите число.' };
     if (unit === 'pct') {
       if (sl != null) { sl = Math.abs(sl); if (!(sl > 0 && sl < 100)) return { err: 'Стоп: укажите от 0 до 100 %.' }; sl = price * (1 - sl / 100); }
@@ -152,13 +152,53 @@
     return { sl, tp };
   }
 
-  /* Первое касание стопа или тейка лонга на свечах k, начиная со времени from. Задеты оба — считается стоп.
-     Если свеча открылась уже за уровнем, цена закрытия — её открытие. */
+  /* Перенос стопа обычной сделки: когда цена дойдёт до at, стоп встанет на to. Проценты — от цены входа, 0 — цена входа. */
+  function ownMove(price, unit, atText, toText, { sl, tp }) {
+    let at = readNum(atText), to = readNum(toText);
+    if (at == null || to == null || !Number.isFinite(at) || !Number.isFinite(to)) return { err: 'Перенос стопа: заполните оба поля числами.' };
+    if (unit === 'pct') { at = price * (1 + at / 100); to = price * (1 + to / 100); }
+    if (!(at > price)) return { err: 'Перенос стопа: цена срабатывания должна быть выше текущей.' };
+    if (tp && at >= tp) return { err: 'Перенос стопа: цена срабатывания должна быть ниже тейка.' };
+    if (!(to > 0 && to < at)) return { err: 'Перенос стопа: новый стоп должен быть ниже цены срабатывания.' };
+    if (sl && to <= sl) return { err: 'Перенос стопа: новый стоп должен быть выше обычного.' };
+    return { mv: { at, to } };
+  }
+
+  /* Безубыток: пройдена доля f пути до тейка — стоп встаёт туда, где сделка закроется в ноль вместе с комиссиями.
+     Для очень близкого тейка места на перенос нет, тогда null. */
+  function breakEven(entry, tp, f, side = 'long') {
+    const short = side === 'short', d = short ? -1 : 1, dist = Math.abs(tp - entry);
+    const to = short ? entry * (2 - 1 / (1 - FEE)) / (1 + FEE) : entry / (1 - FEE) ** 2;
+    const path = Math.max(f * dist, 1.5 * Math.abs(to - entry));
+    return f > 0 && path < dist ? { at: entry + d * path, to } : null;
+  }
+  /* Переносит стоп, если цена дошла до уровня p.mv.at. */
+  function moveStop(p, price) {
+    if (!p.mv || (p.side === 'short' ? price > p.mv.at : price < p.mv.at)) return false;
+    p.sl = p.mv.to; p.mv = null; p.moved = true;
+    return true;
+  }
+  const stopName = p => (p.moved ? (p.be ? 'Безубыток' : 'Стоп перенесён') : 'Стоп');
+  /* Проверяет позицию по одной свече. Порядок цен внутри свечи неизвестен, поэтому сначала стоп, потом тейк,
+     потом перенос стопа. Если свеча открылась за уровнем, цена закрытия — её открытие.
+     inside: позиция открылась посреди свечи, её максимум мог быть раньше входа. */
+  function touch(p, c, inside) {
+    const long = p.side !== 'short', worst = long ? c.l : c.h, best = long ? c.h : c.l, d = long ? 1 : -1;
+    if (p.sl && d * (worst - p.sl) <= 0) return { price: long ? Math.min(p.sl, c.o) : Math.max(p.sl, c.o), why: stopName(p) };
+    if (inside) return null;
+    if (p.tp && d * (best - p.tp) >= 0) return { price: long ? Math.max(p.tp, c.o) : Math.min(p.tp, c.o), why: 'Тейк' };
+    if (moveStop(p, best) && d * (c.c - p.sl) <= 0) return { price: p.sl, why: stopName(p) };
+    return null;
+  }
+
+  /* Первое закрытие позиции на свечах k, начиная со времени from. Перенос стопа меняет саму позицию,
+     mt — с какого времени действует новый стоп. */
   function firstHit(k, p, from) {
     for (const c of k) {
       if (c.t < from) continue;
-      if (p.sl && c.l <= p.sl) return { t: c.t, price: Math.min(c.o, p.sl), why: 'Стоп' };
-      if (p.tp && c.h >= p.tp) return { t: c.t, price: Math.max(c.o, p.tp), why: 'Тейк' };
+      const had = p.mv, hit = touch(p, c);
+      if (had && !p.mv) p.mt = c.t + 1;
+      if (hit) return { t: c.t, ...hit };
     }
     return null;
   }
@@ -241,18 +281,19 @@
      доля size на сделку, свободное место занимает самый сильный сигнал.
      Для одной монеты и всего счёта совпадает с backtest. a и b — границы отрезка на шкале времени. */
   function simulate(m, o, a, b) {
-    const { source = 'mix', th, exitTh = th, style, dir = 'both', limit = false, reentry = true, max = 1, size = 1 } = o;
+    const { source = 'mix', th, exitTh = th, style, dir = 'both', limit = false, reentry = true, max = 1, size = 1, be = 0 } = o;
     const n = m.list.length, pos = new Array(n).fill(null), ord = new Array(n).fill(null), blocked = new Array(n).fill(null), last = new Array(n).fill(0), sum = new Array(n).fill(0);
     let cash = 1, eq = 1, busy = 0, trades = 0, wins = 0, shorts = 0, peak = 1, maxDD = 0;
     const enter = (c, i, price, side) => {
       const cost = Math.min(cash, eq * size); if (cost <= 1e-6) return;
       const d = m.list[c]; cash -= cost; busy++;
-      pos[c] = { side, entry: price, cost, qty: cost * (1 - FEE) / price, ...levels(price, d.atr[i - 1], style, side) };
+      const l = levels(price, d.atr[i - 1], style, side);
+      pos[c] = { side, entry: price, cost, qty: cost * (1 - FEE) / price, ...l, mv: be ? breakEven(price, l.tp, be, side) : null, be: true };
     };
     const exit = (c, price) => {
       const p = pos[c], got = worth(p, price);
       cash += got; busy--; pos[c] = null; trades++; sum[c] += got - p.cost;
-      if (got > p.cost) wins++; if (p.side === 'short') shorts++;
+      if (got > p.cost * (1 + 1e-9)) wins++; // безубыток не победа if (p.side === 'short') shorts++;
     };
     for (let s = a + 1; s < b; s++) {
       const want = [];
@@ -283,8 +324,8 @@
           }
           const p = pos[c];
           if (p) {
-            const long = p.side === 'long', stop = long ? k.l <= p.sl : k.h >= p.sl, goal = !inside && (long ? k.h >= p.tp : k.l <= p.tp);
-            if (stop || goal) { exit(c, stop ? (long ? Math.min(p.sl, k.o) : Math.max(p.sl, k.o)) : (long ? Math.max(p.tp, k.o) : Math.min(p.tp, k.o))); blocked[c] = reentry ? null : p.side; }
+            const hit = touch(p, k, inside);
+            if (hit) { exit(c, hit.price); blocked[c] = reentry ? null : p.side; }
           }
         }
       }
@@ -301,6 +342,6 @@
   }
   function accountValue(cash, pos, last) { let v = cash; for (let c = 0; c < pos.length; c++) if (pos[c]) v += worth(pos[c], last[c] || pos[c].entry); return v; }
 
-  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, firstHit, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
+  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, ownMove, breakEven, moveStop, stopName, touch, firstHit, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

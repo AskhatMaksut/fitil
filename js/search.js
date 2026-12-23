@@ -5,17 +5,17 @@
   const node = typeof module !== 'undefined';
   const Core = node ? require('./core.js') : root.Core, NN = node ? require('./nn.js') : root.NN;
   const HISTORY = 6000, MIN_TRADES = 30, TOP = 8;
-  const GRID = { tf: ['15m', '1h', '4h'], source: ['mix', 'nn', 'ind', 'contra'], th: [15, 30, 50], style: ['tight', 'short', 'medium', 'long', 'run'], dir: ['both', 'long', 'short'], entry: ['signal', 'limit'] };
+  const GRID = { tf: ['15m', '1h', '4h'], source: ['mix', 'nn', 'ind', 'contra'], th: [15, 30, 50], style: ['tight', 'short', 'medium', 'long', 'run'], dir: ['both', 'long', 'short'], entry: ['signal', 'limit'], be: [0, 0.5] };
   const FINE = [5, 10, 15, 20, 25, 30, 40, 50, 60]; // пороги для узкого поиска, где вариантов мало
 
   /* Сетка поиска: закреплённые настройки берутся как есть, остальные перебираются. */
   function makeGrid(fixed = {}) {
     const g = { ...GRID };
     for (const key in fixed) g[key] = [fixed[key]];
-    if (g.tf.length * g.style.length * g.dir.length * g.entry.length <= 12) g.th = FINE;
+    if (g.tf.length * g.style.length * g.dir.length * g.entry.length * g.be.length <= 12) g.th = FINE;
     return g;
   }
-  const count = g => g.tf.length * g.source.length * g.th.length * g.style.length * g.dir.length * g.entry.length;
+  const count = g => g.tf.length * g.source.length * g.th.length * g.style.length * g.dir.length * g.entry.length * g.be.length;
 
   /* Обучает сеть и запоминает голоса на отрезках поиска и перепроверки. */
   async function prepare(k, cancelled) {
@@ -33,7 +33,7 @@
   /* Итог стратегии на общем счёте. part: 'search' — первая половина отрезка, 'check' — вторая. */
   function evaluate(market, st, risk, part) {
     const mid = Math.floor(market.times.length / 2), [a, b] = part === 'search' ? [0, mid] : [mid, market.times.length];
-    const r = Core.simulate(market, { ...risk, source: st.source, th: st.th, style: st.style, dir: st.dir, limit: st.entry === 'limit' }, a, b);
+    const r = Core.simulate(market, { ...risk, source: st.source, th: st.th, style: st.style, dir: st.dir, limit: st.entry === 'limit', be: st.be }, a, b);
     return { ...r, month: r.ret / r.days * 30 };
   }
 
@@ -64,8 +64,8 @@
       if (!list.length) continue;
       data[tf] = Core.align(list);
       for (const source of grid.source) for (const th of grid.th) for (const style of grid.style) {
-        for (const dir of grid.dir) for (const entry of grid.entry) {
-          const st = { tf, source, th, style, dir, entry };
+        for (const dir of grid.dir) for (const entry of grid.entry) for (const be of grid.be) {
+          const st = { tf, source, th, style, dir, entry, be };
           all.push({ ...st, search: evaluate(data[tf], st, risk, 'search') });
         }
         onProgress(`Перебирает стратегии: ${all.length} из ${total}`);
@@ -84,21 +84,22 @@
   const TF = { '5m': '5 мин', '15m': '15 мин', '1h': '1 час', '4h': '4 часа' }, DIR = { both: 'лонг и шорт', long: 'только лонг', short: 'только шорт' };
   const SOURCE = { mix: 'Нейросеть и индикаторы', nn: 'Только нейросеть', ind: 'Только индикаторы', contra: 'Против индикаторов' };
   const TAKE = { tight: 'близкий тейк, дальний стоп', short: 'короткий тейк', medium: 'средний тейк', long: 'длинный тейк', run: 'очень длинный тейк' };
-  const describe = s => `${SOURCE[s.source]}, ${TF[s.tf]}, ${TAKE[s.style]}, ${DIR[s.dir]}, ${s.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, порог ${s.th}`;
+  const beText = be => (be ? `безубыток после ${Math.round(be * 100)} % пути, ` : '');
+  const describe = s => `${SOURCE[s.source]}, ${TF[s.tf]}, ${TAKE[s.style]}, ${DIR[s.dir]}, ${s.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, ${beText(s.be)}порог ${s.th}`;
 
   /* Настройки из панели ИИ. Доля счёта, число позиций и повторный вход учитываются в обоих режимах. */
   const PANEL = { tf: 'botTf', style: 'botStyle', entry: 'botEntry', dir: 'botDir' };
-  const panel = () => Object.fromEntries(Object.entries(PANEL).map(([key, id]) => [key, $(id).value]));
+  const panel = () => Object.fromEntries(Object.entries(PANEL).map(([key, id]) => [key, $(id).value]).concat([['be', +$('botBe').value]]));
   const fixedNow = () => ($('findBy').value === 'mine' ? panel() : {});
   const riskNow = () => ({ max: +$('botMax').value, size: +$('botSize').value, reentry: $('botRe').checked });
-  const settingsText = f => (f.tf ? `${TF[f.tf]}, ${TAKE[f.style]}, ${f.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, ${DIR[f.dir]}, ` : '');
+  const settingsText = f => (f.tf ? `${TF[f.tf]}, ${TAKE[f.style]}, ${f.entry === 'limit' ? 'лимитная заявка' : 'по рынку'}, ${DIR[f.dir]}, ${beText(f.be) || 'без безубытка, '}` : '');
   const riskText = r => `позиций сразу: ${r.max}, на сделку ${Math.round(r.size * 100)} % счёта, ${r.reentry ? 'с повторным входом' : 'без повторного входа'}`;
   /* Показывает, по каким настройкам пойдёт поиск. */
   function tick() {
     const f = fixedNow(), n = count(makeGrid(f));
     const text = f.tf
       ? `Ваши настройки: ${settingsText(f)}${riskText(riskNow())}. Они не меняются. Нейросеть подберёт под них, каким сигналам верить и насколько сильным: ${n} стратегий.`
-      : `Таймфрейм, тейк, вход и направление поиск подберёт сам: ${n} стратегий. Из ваших настроек останется: ${riskText(riskNow())}.`;
+      : `Таймфрейм, тейк, вход, направление и безубыток поиск подберёт сам: ${n} стратегий. Из ваших настроек останется: ${riskText(riskNow())}.`;
     if ($('findPlan').textContent !== text) $('findPlan').textContent = text;
   }
 

@@ -12,10 +12,10 @@
   const GAP = 180000, AWAY_MAX = 90 * 864e5;
   const clock = () => (sim ? sim.t : Date.now()), quote = sym => (sim ? sim.q[sym] : D.quotes[sym]);
 
-  const fresh = () => ({ running: false, tf: '15m', size: 0.1, style: 'medium', entry: 'now', dir: 'both', max: 1, reentry: true, custom: null, positions: [], orders: [], history: [], blocked: {}, curve: [], startedAt: null, seen: null, away: null });
+  const fresh = () => ({ running: false, tf: '15m', size: 0.1, style: 'medium', entry: 'now', dir: 'both', max: 1, reentry: true, be: 0, custom: null, positions: [], orders: [], history: [], blocked: {}, curve: [], startedAt: null, seen: null, away: null });
   const NO_CASH = 'Нет свободных денег', SIDE = { long: 'Лонг', short: 'Шорт' };
   const STYLE_NAME = { short: 'Короткий', medium: 'Средний', long: 'Длинный', run: 'Очень длинный', tight: 'Близкий' };
-  const settings = () => ({ size: +$('botSize').value, style: $('botStyle').value, entry: $('botEntry').value, dir: $('botDir').value, max: +$('botMax').value, reentry: $('botRe').checked });
+  const settings = () => ({ size: +$('botSize').value, style: $('botStyle').value, entry: $('botEntry').value, dir: $('botDir').value, max: +$('botMax').value, reentry: $('botRe').checked, be: +$('botBe').value });
   /* В режиме «сразу по рынку» для покупки хватает небольшого перевеса в сторону роста. */
   function entryAction(value, entry) {
     const exit = B.custom ? B.custom.th : Core.THRESHOLD, th = !B.custom && entry === 'now' ? Core.NOW_THRESHOLD : exit;
@@ -39,12 +39,13 @@
     const amount = Math.min(D.wallet.cash(), D.wallet.equity() * B.size);
     if (amount < MIN_CASH) return NO_CASH;
     D.wallet.add(-amount);
-    B.positions.push({ sym, side, qty: amount * (1 - Core.FEE) / price, entry: price, cost: amount, t: clock(), tf: B.tf, style: B.style, ...Core.levels(price, atr, B.style, side) });
+    const l = Core.levels(price, atr, B.style, side);
+    B.positions.push({ sym, side, qty: amount * (1 - Core.FEE) / price, entry: price, cost: amount, t: clock(), tf: B.tf, style: B.style, ...l, mv: Core.breakEven(price, l.tp, B.be, side), be: true });
     point(); save();
     return side === 'long' ? 'Открыл лонг' : 'Открыл шорт';
   }
   function exit(p, price, why) {
-    const got = Core.worth(p, price);
+    let got = Core.worth(p, price); if (Math.abs(got - p.cost) < 1e-6) got = p.cost;
     D.wallet.add(got); B.positions = B.positions.filter(x => x !== p);
     B.history.unshift({ sym: p.sym, side: p.side || 'long', tf: p.tf || B.tf, sl: p.sl, tp: p.tp, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, in: p.t, t: clock(), why });
     point(); save();
@@ -62,7 +63,8 @@
       dropOrder(sym); note(sym, enter(sym, o.side, price, o.atr)); return;
     }
     if (!p) return;
-    const d = p.side === 'short' ? -1 : 1, why = d * (price - p.sl) <= 0 ? 'Стоп' : d * (price - p.tp) >= 0 ? 'Тейк' : null;
+    if (Core.moveStop(p, price)) save();
+    const d = p.side === 'short' ? -1 : 1, why = d * (price - p.sl) <= 0 ? Core.stopName(p) : d * (price - p.tp) >= 0 ? 'Тейк' : null;
     if (!why) return;
     exit(p, price, why);
     // без повторного входа новое место заполнится только на следующей свече и другой монетой
@@ -124,7 +126,7 @@
     const market = Core.align(list.map(({ past: h }) => ({ k: h.k, atr: h.atr, from: h.from, values: { mix: h.votes.map(valueOf) } })));
     const th = B.custom ? B.custom.th : B.entry === 'now' ? Core.NOW_THRESHOLD : Core.THRESHOLD, exitTh = B.custom ? B.custom.th : Core.THRESHOLD;
     hist = Object.keys(STYLE_NAME).map(style => {
-      const r = Core.simulate(market, { th, exitTh, style, dir: B.dir, limit: B.entry === 'limit', reentry: B.reentry, max: B.max, size: B.size }, 0, market.times.length);
+      const r = Core.simulate(market, { th, exitTh, style, dir: B.dir, limit: B.entry === 'limit', reentry: B.reentry, max: B.max, size: B.size, be: B.be }, 0, market.times.length);
       return { style, n: r.n, win: r.n ? r.win : null, ret: r.ret, hold: r.hold, days: Math.round(r.days) };
     });
   }
@@ -185,7 +187,9 @@
         for (const s of now) {
           const c = fine[s].get(t), to = p => { sim.q[s] = { price: p }; onQuote(s, p); };
           const p = B.positions.find(x => x.sym === s), o = B.orders.find(x => x.sym === s), hit = x => c.l <= x && x <= c.h;
-          if (p) { if (hit(p.sl)) to(p.sl); else if (hit(p.tp)) to(p.tp); } else if (o && hit(o.price)) to(o.price);
+          if (p) { if (hit(p.sl)) to(p.sl); else if (hit(p.tp)) to(p.tp);
+            // стоп перенесён в этой свече, а закрылась она уже за ним
+            else if (p.mv && hit(p.mv.at)) { to(p.mv.at); if (p.side === 'short' ? c.c > p.sl : c.c < p.sl) to(p.sl); } } else if (o && hit(o.price)) to(o.price);
           to(c.c);
         }
       }
@@ -333,7 +337,7 @@
     }
     chart = new Charts.LineChart($('botChart'), { fmt: v => D.num(v, 2) });
     showSettings();
-    for (const id of ['botSize', 'botStyle', 'botEntry', 'botDir', 'botMax', 'botRe']) $(id).onchange = change;
+    for (const id of ['botSize', 'botStyle', 'botEntry', 'botDir', 'botMax', 'botRe', 'botBe']) $(id).onchange = change;
     $('botTf').onchange = () => { B.custom = null; save(); };
     $('botRun').onclick = $('botRun2').onclick = () => (state === 'off' ? start() : stop());
     if (B.running) start(); // страницу закрыли или перезагрузили во время торговли
@@ -342,7 +346,7 @@
   }
   function showSettings() {
     $('botTf').value = B.tf; $('botSize').value = String(B.size); $('botStyle').value = B.style; $('botEntry').value = B.entry;
-    $('botDir').value = B.dir; $('botMax').value = String(B.max); $('botRe').checked = B.reentry;
+    $('botDir').value = B.dir; $('botMax').value = String(B.max); $('botRe').checked = B.reentry; $('botBe').value = String(B.be);
   }
 
   /* Для страницы: открытые позиции, сделки монеты для подсветки на графике и закрытие вручную. */
@@ -368,7 +372,7 @@
       if (!confirm('ИИ закроет открытые позиции и начнёт торговать новой стратегией. Продолжить?')) return;
       stop(); if (state !== 'off') return;
     }
-    $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = s.risk.reentry; $('botMax').value = String(s.risk.max); $('botSize').value = String(s.risk.size);
+    $('botTf').value = s.tf; $('botStyle').value = s.style; $('botEntry').value = s.entry; $('botDir').value = s.dir; $('botRe').checked = s.risk.reentry; $('botBe').value = String(s.be || 0); $('botMax').value = String(s.risk.max); $('botSize').value = String(s.risk.size);
     Object.assign(B, settings(), { tf: s.tf, running: false, custom: { source: s.source, th: s.th, text: Search.describe(s) } });
     save(); start();
   }
