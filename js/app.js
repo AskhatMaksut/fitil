@@ -64,7 +64,7 @@
   }
   function quote(sym, price, open) {
     quotes[sym] = { price, open: open || (quotes[sym] && quotes[sym].open) || price };
-    checkStops(sym, price); Bot.onQuote(sym, price); dirty = true;
+    alive(); checkStops(sym, price); Bot.onQuote(sym, price); dirty = true;
   }
 
   let ws, wsHost = 0, retry, lastMsg = 0;
@@ -186,14 +186,51 @@
     acc.positions.push({ id: Date.now() + Math.random(), sym, qty, entry: price, cost: amount, t: Date.now(), how, tf: S.tf, sl, tp });
     persist();
   }
-  function close(p, price, why) {
+  function close(p, price, why, t = Date.now()) {
     const got = p.qty * price * (1 - Core.FEE);
     acc.cash += got; acc.positions = acc.positions.filter(x => x.id !== p.id);
-    acc.history.unshift({ sym: p.sym, tf: p.tf, sl: p.sl, tp: p.tp, in: p.t, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, t: Date.now(), why });
+    acc.history.unshift({ sym: p.sym, tf: p.tf, sl: p.sl, tp: p.tp, in: p.t, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, t, why });
     acc.history.length = Math.min(acc.history.length, 1000);
     persist();
   }
+  /* Стопы и тейки за время, пока страница была закрыта, компьютер спал или не было связи.
+     Монета из stale не проверяется по живой цене, пока её пропущенные свечи не просмотрены. */
+  const GAP = 180000, stale = new Map(); let seen = store.get('seen', 0), seenSaved = 0, recovering = false;
+  const away = { n: 0, pnl: 0 };
+  function markStale() { for (const p of acc.positions) if ((p.sl || p.tp) && !stale.has(p.sym)) stale.set(p.sym, seen); }
+  function alive() {
+    const now = Date.now();
+    if (seen && now - seen > GAP) { markStale(); recover(); }
+    seen = now;
+    if (now - seenSaved > 10000) { seenSaved = now; if (!stale.size) store.set('seen', now); }
+  }
+  async function recover() {
+    if (recovering) return;
+    recovering = true;
+    for (const [sym, since] of [...stale]) {
+      const list = acc.positions.filter(p => p.sym === sym && (p.sl || p.tp)), now = Date.now();
+      try {
+        if (list.length) {
+          // до времени открытия сделки смотреть нечего
+          const from = Math.max(since, Math.min(...list.map(p => p.t))), gap = now - from;
+          const [tf, ms] = gap <= 14 * 864e5 ? ['1m', 6e4] : gap <= 90 * 864e5 ? ['5m', 3e5] : ['15m', 9e5];
+          const k = await klines(sym, tf, Math.ceil(gap / ms) + 2);
+          for (const { id } of list) {
+            const p = acc.positions.find(x => x.id === id), hit = p && Core.firstHit(k, p, Math.max(from, p.t));
+            if (!hit) continue;
+            close(p, hit.price, hit.why, Math.min(hit.t + ms - 1, Date.now()));
+            away.n++; away.pnl += acc.history[0].pnl;
+          }
+        }
+        stale.delete(sym);
+      } catch { /* нет связи: повторим через 15 секунд */ }
+    }
+    recovering = false; dirty = true;
+    $('mineAway').textContent = away.n ? `Пока вас не было, закрылось ваших сделок: ${away.n}, результат ${signed(away.pnl)} USDT.` : stale.size ? 'Нет связи с биржей: стопы и тейки за пропущенное время проверятся, когда она появится.' : '';
+  }
+  setInterval(() => { if (stale.size) recover(); }, 15000);
   function checkStops(sym, price) {
+    if (stale.has(sym)) return;
     for (const p of acc.positions.filter(x => x.sym === sym)) {
       if (p.sl && price <= p.sl) close(p, price, 'Стоп'); else if (p.tp && price >= p.tp) close(p, price, 'Тейк');
     }
@@ -441,7 +478,7 @@
   };
   $('reset').onclick = () => {
     if (!confirm('ИИ остановится, все сделки и история удалятся, баланс вернётся к 10 000 USDT. Сбросить?')) return;
-    acc = { cash: START_CASH, positions: [], history: [] }; Bot.reset(); persist();
+    acc = { cash: START_CASH, positions: [], history: [] }; Bot.reset(); stale.clear(); away.n = away.pnl = 0; $('mineAway').textContent = ''; persist();
   };
   Search.init({ coins: Object.keys(COINS), klines, store, table, num, pct, colored, when, use: s => { Bot.use(s); $('botTitle').scrollIntoView({ block: 'start' }); } });
   $('history').onclick = e => { const { go, tf } = e.target.dataset; if (go) show(go, tf); };
@@ -456,6 +493,7 @@
   setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; store.set('theme', t); setTheme(t); };
 
+  markStale(); seen = Date.now(); recover();
   loadTickers().catch(() => {});
   open(); runScan(); setInterval(runScan, 5 * 60000);
 })();

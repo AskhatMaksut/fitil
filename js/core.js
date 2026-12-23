@@ -152,6 +152,17 @@
     return { sl, tp };
   }
 
+  /* Первое касание стопа или тейка лонга на свечах k, начиная со времени from. Задеты оба — считается стоп.
+     Если свеча открылась уже за уровнем, цена закрытия — её открытие. */
+  function firstHit(k, p, from) {
+    for (const c of k) {
+      if (c.t < from) continue;
+      if (p.sl && c.l <= p.sl) return { t: c.t, price: Math.min(c.o, p.sl), why: 'Стоп' };
+      if (p.tp && c.h >= p.tp) return { t: c.t, price: Math.max(c.o, p.tp), why: 'Тейк' };
+    }
+    return null;
+  }
+
   /* Сколько денег вернётся, если закрыть позицию по этой цене. Комиссия за закрытие учтена.
      Шорт: монета продана по entry и выкупается по price; без плеча, больше вложенного потерять нельзя. */
   function worth(p, price) {
@@ -290,6 +301,6 @@
   }
   function accountValue(cash, pos, last) { let v = cash; for (let c = 0; c < pos.length; c++) if (pos[c]) v += worth(pos[c], last[c] || pos[c].entry); return v; }
 
-  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
+  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, firstHit, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);
