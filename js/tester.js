@@ -93,9 +93,9 @@
     if (busy) return null; let f; $('setMsg').textContent = ''; $('setMsg').className = 'msg';
     const bad = t => { say('it', t, 'err'); if (!fromAsk) { $('setMsg').textContent = [].concat(t)[0]; $('setMsg').className = 'msg err'; } };
     try { f = readForm(); } catch (e) { bad(e.message); return null; }
-    let broken = null; busy = true; $('go').disabled = $('rerun').disabled = true; player.clear(); overlay('Готовлю проверку…'); const line = say('it', 'Готовлю проверку…', 'wait').firstChild;
+    let broken = null, why = null; busy = true; $('go').disabled = $('rerun').disabled = true; player.clear(); overlay('Готовлю проверку…'); const line = say('it', 'Готовлю проверку…', 'wait').firstChild;
     try {
-      const understood = []; if (rules) { const c = build(f); understood.push(...Prompt.describe(c.rules)); note = [...note, ...c.notes.map(n => n[0].toUpperCase() + n.slice(1) + '.')]; }
+      const understood = []; if (rules) { const c = build(f); understood.push(...Prompt.describe(c.rules)); why = {}; for (const a of ['buy', 'sell', 'short', 'cover']) if (c.rules[a]) why[a] = Prompt.phrase(c.rules[a]); note = [...note, ...c.notes.map(n => n[0].toUpperCase() + n.slice(1) + '.')]; }
       const prog = Script.compile($('code').value); save();
       const ms = TF[f.tf][1], want = Math.ceil(f.span * DAY / ms), bars = Math.min(MAX, want), need = bars + WARM;
       const k = await history(f.sym, f.tf, need, n => { overlay(line.textContent = `Загружаю историю: ${num(Math.min(n, need), 0)} из ${num(need, 0)} свечей`); });
@@ -106,7 +106,7 @@
       const got = Math.round((k.length - from) * ms / DAY), period = want > MAX || k.length - from < want * 0.97 ? days(Math.max(1, got)) : $('span').selectedOptions[0].textContent;
       if (want <= MAX && k.length - from < want * 0.97) note.push(`На бирже есть только ${days(got)} истории.`);
       const over = r.plots.filter(p => p.price).slice(0, 4), low = r.plots.filter(p => !p.price), size = p => { let m = 0; for (const v of p.v) if (v === v) m = Math.max(m, Math.abs(v)); return m; }, s0 = low[0] && size(low[0]);
-      res = { ...r, k, from, over, pane: low.filter(p => size(p) < s0 * 8 && size(p) > s0 / 8).slice(0, 3), lines: low.length ? r.lines.slice(0, 4) : [], start: Script.START, sym: f.sym, tf: f.tf, tfName: TF[f.tf][0], period };
+      res = { ...r, why, k, from, over, pane: low.filter(p => size(p) < s0 * 8 && size(p) > s0 / 8).slice(0, 3), lines: low.length ? r.lines.slice(0, 4) : [], start: Script.START, sym: f.sym, tf: f.tf, tfName: TF[f.tf][0], period };
       const st = r.stats, out = [];
       if (understood.length) out.push('Понял так. ' + understood.join('. ') + '.'); else if (!quiet) out.push(r.from === 'strategy' ? 'Скрипт сам открывает и закрывает сделки.' : r.text[0].toUpperCase() + r.text.slice(1) + '.');
       out.push(`${f.sym}, ${TF[f.tf][0]}, ${period}, ${{ both: 'лонг и шорт', long: 'только лонг', short: 'только шорт' }[f.dir]}, ${num(f.size * 100, 0)} % счёта на сделку${f.sl ? ', стоп ' + lvlText(f.sl) : ''}${f.tp ? ', тейк ' + lvlText(f.tp) : ''}${f.trail ? ', трейлинг ' + lvlText(f.trail) : ''}${f.be ? ', безубыток' : ''}.`, ...note, ...r.warns);
@@ -130,13 +130,15 @@
 
   // ---------- плеер ----------
   const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-  const player = new Replay.Player($('film'), {
-    onTick(T, total) { if (!$('seek').matches(':active')) $('seek').value = total ? Math.round(T / total * 1000) : 0; const v = player.speed; $('clock').textContent = `${mmss(T / v)} / ${mmss(total / v)}`; $('seek').setAttribute('aria-valuetext', $('clock').textContent); },
+  const voice = new Story.Voice(() => voices(), () => { $('voiceNote').textContent = 'Голос в этом браузере не запустился, поэтому пояснения идут текстом.'; });
+  const story = new Story.Narrator({ voice, onText: t => { $('sub').textContent = t; } });
+  const player = new Replay.Player($('film'), { story,
+    onTick(T, total) { if (!$('seek').matches(':active')) $('seek').value = total ? Math.round(T / total * 1000) : 0; const v = player.speed; const at = story.on && player.painter.at(T).s; $('clock').textContent = at ? (at.tr ? `Сделка ${player.painter.no(at.tr)}` : 'Итог') : `${mmss(T / v)} / ${mmss(total / v)}`; $('seek').setAttribute('aria-valuetext', $('clock').textContent); },
     onState: () => state()
   });
   function state() {
     const on = !!(res && res.trades.length && player.painter), rec = !!player.rec;
-    for (const x of ['prev', 'next', 'seek', 'play', 'speed', 'which']) $(x).disabled = !on || rec; $('save').disabled = !on;
+    for (const x of ['prev', 'next', 'seek', 'play', 'speed', 'which', 'talk', 'voice']) $(x).disabled = !on || rec; $('save').disabled = !on;
     $('play').textContent = player.playing && !rec ? 'Пауза' : 'Смотреть'; $('save').textContent = rec ? 'Остановить запись' : 'Сохранить видео';
   }
   function load() {
@@ -153,7 +155,15 @@
   $('play').onclick = () => (player.playing ? player.pause() : player.play());
   $('prev').onclick = () => player.jump(-1); $('next').onclick = () => player.jump(1);
   $('seek').oninput = e => player.seek(e.target.value / 1000 * player.total);
-  $('speed').onchange = e => { player.speed = +e.target.value; player.draw(); };
+  $('speed').onchange = e => { player.speed = story.speed = +e.target.value; story.plan(player.T); player.draw(); };
+  function voices() {
+    const pick = $('voice'), many = story.mode === 'voice' && voice.list.length > 1; $('voiceBox').hidden = !many; pick.replaceChildren(); for (const v of voice.list) option(pick, v.name, v.name.replace(/^Microsoft |Google /g, '').replace(/ - Russian.*| \(?Russian.*/i, '')); if (voice.ready) pick.value = voice.voice.name;
+    $('sub').hidden = story.mode === 'off'; $('voiceNote').textContent = story.mode === 'voice' && !voice.ready ? 'В этом браузере нет русского голоса, поэтому пояснения идут текстом. Голос есть в Chrome, Edge и Safari, если в системе установлен русский язык.' : '';
+  }
+  const saved = store.get('voice', {}); if (['voice', 'text', 'off'].includes(saved.mode)) story.mode = saved.mode; voice.name = String(saved.name || ''); $('talk').value = story.mode; voices();
+  $('talk').onchange = e => { story.mode = e.target.value; voice.wake(); store.set('voice', { mode: story.mode, name: voice.name }); story.plan(player.T); voices(); if (player.painter) player.draw(); };
+  $('voice').onchange = e => { voice.name = e.target.value; store.set('voice', { mode: story.mode, name: voice.name }); story.plan(player.T); };
+  for (const x of ['pointerup', 'keydown']) document.addEventListener(x, () => { if (story.mode === 'voice') voice.wake(); }, { once: true });
   $('which').onchange = () => { load(); player.play(); };
   $('film').onclick = () => { if (!player.rec && res) (player.playing ? player.pause() : player.play()); };
   if (!$('player').requestFullscreen) $('full').hidden = true;
@@ -167,7 +177,7 @@
       const a = document.createElement('a'), url = URL.createObjectURL(blob); a.href = url; a.download = `${name}.${ext}`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 6e4);
       $('saveNote').textContent = `Видео сохранено: ${name}.${ext}, ${num(blob.size / 1048576, 1)} МБ.`;
     });
-    $('saveNote').textContent = ok ? `Идёт запись, она займёт ${mmss(player.total / player.speed)}. Не закрывайте вкладку. Чтобы записать быстрее, остановите и выберите скорость выше или меньше сделок.` : 'Этот браузер не умеет записывать видео. Откройте страницу в Chrome, Edge или свежем Safari.';
+    $('saveNote').textContent = ok ? `Идёт запись, она займёт ${mmss(story.on ? story.length() : player.total / player.speed)}. Не закрывайте вкладку.${story.on ? ' Голос браузер в файл не отдаёт, поэтому пояснения будут текстом внизу видео.' : ''} Чтобы записать быстрее, остановите и выберите скорость выше или меньше сделок.` : 'Этот браузер не умеет записывать видео. Откройте страницу в Chrome, Edge или свежем Safari.';
   };
 
   // ---------- итоги ----------

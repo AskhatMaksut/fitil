@@ -146,26 +146,34 @@
     }
   }
 
-  /* Плеер на странице. onTick(T, total) — после каждого кадра. */
+  const SUB = 76;
+  /* Пояснение внизу записанного видео: голос браузер в файл не отдаёт. */
+  function subtitles(g, text, C) {
+    g.fillStyle = C.soft; g.fillRect(0, 540 - SUB, 960, SUB); if (!text) return;
+    let lines, px = 17; do { px--; g.font = `${px}px Bahnschrift, "Segoe UI", system-ui, sans-serif`; lines = ['']; for (const w of text.split(' ')) { const t = lines[lines.length - 1]; if (t && g.measureText(t + ' ' + w).width > 920) lines.push(w); else lines[lines.length - 1] = t ? t + ' ' + w : w; } } while (lines.length * (px + 5) > SUB - 8 && px > 10);
+    g.fillStyle = C.ink; g.textAlign = 'center'; g.textBaseline = 'middle'; lines.forEach((l, i) => g.fillText(l, 480, 540 - SUB / 2 + (i - (lines.length - 1) / 2) * (px + 5)));
+  }
+
+  /* Плеер на странице. story — пояснения (voice.js), onTick(T, total) — после каждого кадра. */
   class Player {
-    constructor(cv, { onTick, onState }) {
-      Object.assign(this, { cv, onTick, onState, T: 0, speed: 1, playing: false, painter: null, rec: null });
+    constructor(cv, { onTick, onState, story = null }) {
+      Object.assign(this, { cv, onTick, onState, story, T: 0, speed: 1, playing: false, painter: null, rec: null });
       new ResizeObserver(() => this.draw()).observe(cv);
       this.loop = this.loop.bind(this);
       document.addEventListener('visibilitychange', () => { this.prev = null; const r = this.rec && this.rec.mr; if (!r) return; if (document.hidden && r.state === 'recording') r.pause(); else if (!document.hidden && r.state === 'paused') r.resume(); });
     }
-    load(res, list) { this.stopRecord(true); this.painter = new Painter(res, list); this.T = 0; this.pause(); this.draw(); }
-    clear() { this.stopRecord(true); this.pause(); this.painter = null; }
+    load(res, list) { this.stopRecord(true); this.painter = new Painter(res, list); this.T = 0; this.pause(); if (this.story) this.story.load(this.painter); this.draw(); }
+    clear() { this.stopRecord(true); this.pause(); this.painter = null; if (this.story) this.story.load(null); }
     get total() { return this.painter ? this.painter.total : 0; }
-    play() { if (!this.painter || this.playing) return; if (this.T >= this.total) this.T = 0; this.playing = true; this.prev = null; this.onState(); requestAnimationFrame(this.loop); }
-    pause() { if (this.rec) return; this.playing = false; this.onState(); }
-    seek(T) { if (this.rec) return; this.T = clamp(T, 0, this.total); this.draw(); }
+    play() { if (!this.painter || this.playing) return; if (this.T >= this.total) { this.T = 0; if (this.story) this.story.seek(0); } this.playing = true; this.prev = null; this.onState(); requestAnimationFrame(this.loop); }
+    pause() { if (this.rec) return; this.playing = false; if (this.story) this.story.pause(); this.onState(); }
+    seek(T) { if (this.rec) return; this.T = clamp(T, 0, this.total); if (this.story) this.story.seek(this.T); this.draw(); }
     /* К началу сделки: d = 1 — следующая, −1 — эта или предыдущая. */
     jump(d) { const e = this.painter ? this.painter.segs.filter(s => s.kind === 'enter') : [], t = d > 0 ? e.find(s => s.t0 > this.T) : [...e].reverse().find(s => s.t0 < this.T - 1.2); this.seek(t ? t.t0 + 0.25 : d > 0 ? this.total : 0); }
     show(tr) { const s = this.painter && this.painter.segs.find(q => q.tr === tr && (q.kind === 'lead' || q.kind === 'enter')); if (s) this.seek(s.t0); return !!s; }
     loop(now) {
       if (!this.playing) return;
-      if (this.prev != null) this.T += Math.min(0.1, (now - this.prev) / 1000) * this.speed;
+      if (this.prev != null) { const sec = Math.min(0.1, (now - this.prev) / 1000), to = this.T + sec * this.speed; this.T = this.story ? this.story.step(this.T, to, sec) : to; }
       this.prev = now; const end = this.T >= this.total; if (end) this.T = this.total;
       this.draw(); if (end) { this.playing = false; if (this.rec) this.stopRecord(); this.onState(); } else requestAnimationFrame(this.loop);
     }
@@ -173,7 +181,7 @@
       const { cv } = this, r = cv.getBoundingClientRect(), d = window.devicePixelRatio || 1, W = Math.round(r.width * d), H = Math.round(r.height * d); if (!W || !this.painter) return;
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       const g = cv.getContext('2d'), C = Charts.palette(); g.setTransform(d, 0, 0, d, 0, 0); this.painter.draw(g, r.width, r.height, this.T, C);
-      if (this.rec) { const q = this.rec; q.g.setTransform(q.k, 0, 0, q.k, 0, 0); q.painter.draw(q.g, 960, 540, this.T, C); }
+      if (this.rec) { const q = this.rec; q.g.setTransform(q.k, 0, 0, q.k, 0, 0); const on = this.story && this.story.on; q.painter.draw(q.g, 960, on ? 540 - SUB : 540, this.T, C); if (on) subtitles(q.g, this.story.text, C); }
       this.onTick(this.T, this.total);
     }
     static format() { return window.MediaRecorder && HTMLCanvasElement.prototype.captureStream ? ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01F', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || null : null; }
@@ -182,14 +190,14 @@
       const type = Player.format(); if (!type || !this.painter) return false;
       this.playing = false; const c = document.createElement('canvas'); c.width = 1280; c.height = 720;
       const q = { g: c.getContext('2d'), k: 1280 / 960, painter: new Painter(this.painter.res, this.painter.list), parts: [], done, type };
-      this.rec = q; this.T = 0; this.draw();
+      this.rec = q; this.T = 0; if (this.story) { this.story.silent = true; this.story.seek(0); } this.draw();
       q.stream = c.captureStream(30); q.mr = new MediaRecorder(q.stream, { mimeType: type, videoBitsPerSecond: 5e6 });
       q.mr.ondataavailable = e => { if (e.data.size) q.parts.push(e.data); };
       q.mr.onerror = () => { q.failed = true; this.stopRecord(true); };
       q.mr.onstop = () => { q.stream.getTracks().forEach(t => t.stop()); q.done(q.drop ? null : new Blob(q.parts, { type: type.split(';')[0] }), type.includes('mp4') ? 'mp4' : 'webm', q.failed); };
       q.mr.start(1000); this.prev = null; this.playing = true; this.onState(); requestAnimationFrame(this.loop); return true;
     }
-    stopRecord(drop = false) { const q = this.rec; if (!q) return; this.rec = null; q.drop = drop; this.playing = false; setTimeout(() => { if (q.mr.state !== 'inactive') q.mr.stop(); }, drop ? 0 : 200); this.onState(); }
+    stopRecord(drop = false) { const q = this.rec; if (!q) return; this.rec = null; q.drop = drop; this.playing = false; if (this.story) { this.story.silent = false; this.story.seek(this.T); } setTimeout(() => { if (q.mr.state !== 'inactive') q.mr.stop(); }, drop ? 0 : 200); this.onState(); }
   }
   window.Replay = { Player };
 })();

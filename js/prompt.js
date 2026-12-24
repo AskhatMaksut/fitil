@@ -229,7 +229,7 @@
       const tail = conditions(t.slice(acts[acts.length - 1].end), 1, { last: null });
       if (first && !(acts.length === 1 && tail.list.length)) acts.forEach((x, i) => add(x.a, t.slice(i ? acts[i - 1].end : 0, x.at)));
       if (!first || acts.length === 1 || tail.list.length) acts.forEach((x, i) => { if (!first || i === acts.length - 1) add(x.a, t.slice(x.end, acts[i + 1] ? acts[i + 1].at : t.length)); });
-      if (first && acts.length === 1 && tail.list.length) add(acts[0].a, head);
+      if (first && acts.length === 1 && tail.list.length) add({ sell: 'buy', cover: 'short' }[acts[0].a] || acts[0].a, head); // «отскок от нижней, продавай на верхней»: до слова «продавай» описан вход
     }
     // словами «продавай» и «шорт» без условия просят обратное правило
     for (const x of acts) if (!rules[x.a] && ['short', 'sell', 'cover'].includes(x.a) && (rules.buy || rules.short)) rules[x.a] = 'mirror';
@@ -284,6 +284,6 @@
     return at < 0 || !strong ? { words: text, code: '' } : { words: lines.slice(0, at).join('\n').replace(/```\w*/g, '').trim(), code: lines.slice(at).join('\n').replace(/```[\s\S]*$/, '') };
   }
 
-  const api = { read, complete, script, describe, splitCode, COINS: COINS.map(c => c[0]) };
+  const api = { read, complete, script, describe, phrase: sayAll, splitCode, COINS: COINS.map(c => c[0]) };
   if (typeof module !== 'undefined') module.exports = api; else root.Prompt = api;
 })(typeof window === 'undefined' ? {} : window);

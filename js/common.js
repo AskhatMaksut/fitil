@@ -40,5 +40,6 @@
     }
     return parts.flat();
   }
-  root.Common = { store, digits, num, fmtPrice, money, signed, pct, cls, when, rest, klines };
+  const api = { store, digits, num, fmtPrice, money, signed, pct, cls, when, rest, klines };
+  if (typeof module !== 'undefined') module.exports = api; else root.Common = api;
 })(this);
