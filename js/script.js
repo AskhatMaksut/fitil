@@ -673,6 +673,8 @@
     return { start: START, end: eq[eq.length - 1], ret: eq[eq.length - 1] / START - 1, n: done.length, wins, win: done.length ? wins / done.length : null, dd, pf: loss ? gain / loss : null, hold: k[k.length - 1].c * (1 - FEE) ** 2 / k[from].o - 1, avg: done.length ? done.reduce((s, t) => s + t.pnl, 0) / done.length : null };
   }
 
-  const api = { compile, run, test, ScriptError, START };
+  /* Что умеет язык: этот список получает языковая модель. */
+  const words = () => ({ functions: [...Object.keys(B).filter(n => n !== 'timeframe.change'), ...Object.keys(SPECIAL)], values: [...Object.keys(ser), ...Object.keys(V), 'ta.vwap', 'ta.obv', 'ta.accdist'].filter(n => !['n', 'tr', 'period', 'tickerid'].includes(n)) });
+  const api = { words, compile, run, test, ScriptError, START };
   if (typeof module !== 'undefined') module.exports = api; else root.Script = api;
 })(typeof window === 'undefined' ? {} : window);

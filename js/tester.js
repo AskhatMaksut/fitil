@@ -51,6 +51,10 @@
   async function ask(text) {
     text = text.trim(); if (!text || busy) return;
     const { words, code } = Prompt.splitCode(text); say('me', code ? [words, `Скрипт, ${plural(code.trim().split('\n').length, 'строка', 'строки', 'строк')}`].filter(Boolean) : text); $('text').value = '';
+    if (ai.key) { // готовый рабочий скрипт без пояснений модель не читает: платить не за что
+      let ready = false; if (code && !words) try { Script.compile(code); ready = true; } catch { /* перепишет модель */ }
+      if (!ready) { await askAi(words, code); return; }
+    }
     const q = Prompt.read(words), s = q.set, note = [];
     let form; try { form = readForm(); } catch (e) { form = null; }
     if (code) {
@@ -85,11 +89,11 @@
     const key = sym + tf, c = cache.get(key); if (c && c.need >= need && Date.now() - c.at < 3e5) return c.k.slice(-need);
     const k = await klines(sym, tf, need + 1, onPart); const done = k.filter(x => x.t + TF[tf][1] <= Date.now()); if (cache.size > 6) cache.clear(); cache.set(key, { k: done, need, at: Date.now() }); return done.slice(-need);
   }
-  async function check(note = [], fromAsk = false) {
-    if (busy) return; let f; $('setMsg').textContent = ''; $('setMsg').className = 'msg';
+  async function check(note = [], fromAsk = false, quiet = false) {
+    if (busy) return null; let f; $('setMsg').textContent = ''; $('setMsg').className = 'msg';
     const bad = t => { say('it', t, 'err'); if (!fromAsk) { $('setMsg').textContent = [].concat(t)[0]; $('setMsg').className = 'msg err'; } };
-    try { f = readForm(); } catch (e) { bad(e.message); return; }
-    busy = true; $('go').disabled = $('rerun').disabled = true; player.clear(); overlay('Готовлю проверку…'); const line = say('it', 'Готовлю проверку…', 'wait').firstChild;
+    try { f = readForm(); } catch (e) { bad(e.message); return null; }
+    let broken = null; busy = true; $('go').disabled = $('rerun').disabled = true; player.clear(); overlay('Готовлю проверку…'); const line = say('it', 'Готовлю проверку…', 'wait').firstChild;
     try {
       const understood = []; if (rules) { const c = build(f); understood.push(...Prompt.describe(c.rules)); note = [...note, ...c.notes.map(n => n[0].toUpperCase() + n.slice(1) + '.')]; }
       const prog = Script.compile($('code').value); save();
@@ -104,7 +108,7 @@
       const over = r.plots.filter(p => p.price).slice(0, 4), low = r.plots.filter(p => !p.price), size = p => { let m = 0; for (const v of p.v) if (v === v) m = Math.max(m, Math.abs(v)); return m; }, s0 = low[0] && size(low[0]);
       res = { ...r, k, from, over, pane: low.filter(p => size(p) < s0 * 8 && size(p) > s0 / 8).slice(0, 3), lines: low.length ? r.lines.slice(0, 4) : [], start: Script.START, sym: f.sym, tf: f.tf, tfName: TF[f.tf][0], period };
       const st = r.stats, out = [];
-      if (understood.length) out.push('Понял так. ' + understood.join('. ') + '.'); else out.push(r.from === 'strategy' ? 'Скрипт сам открывает и закрывает сделки.' : r.text[0].toUpperCase() + r.text.slice(1) + '.');
+      if (understood.length) out.push('Понял так. ' + understood.join('. ') + '.'); else if (!quiet) out.push(r.from === 'strategy' ? 'Скрипт сам открывает и закрывает сделки.' : r.text[0].toUpperCase() + r.text.slice(1) + '.');
       out.push(`${f.sym}, ${TF[f.tf][0]}, ${period}, ${{ both: 'лонг и шорт', long: 'только лонг', short: 'только шорт' }[f.dir]}, ${num(f.size * 100, 0)} % счёта на сделку${f.sl ? ', стоп ' + lvlText(f.sl) : ''}${f.tp ? ', тейк ' + lvlText(f.tp) : ''}${f.trail ? ', трейлинг ' + lvlText(f.trail) : ''}${f.be ? ', безубыток' : ''}.`, ...note, ...r.warns);
       if (f.be && !f.tp) out.push('Безубыток не сработает: для него нужен тейк.');
       out.push(r.trades.length ? `Итог ${pct(st.ret)}: ${plural(st.n, 'сделка', 'сделки', 'сделок')}${st.n ? `, в плюс ${st.wins}` : ''}. Просто держать ${f.sym} дало бы ${pct(st.hold)}.` : 'Сделок не было: условия входа ни разу не выполнились. Смягчите их или возьмите период длиннее.');
@@ -116,10 +120,11 @@
       } else overlay('Сделок не было');
     } catch (e) {
       line.parentNode.remove(); overlay('Проверка не получилась, причина написана в переписке'); $('result').hidden = true; res = null; state();
-      if (e instanceof Script.ScriptError) bad(e.message); else if (e.status === 400) bad(`Binance не знает пары ${f.sym}/USDT. Проверьте название монеты.`);
+      if (e instanceof Script.ScriptError && quiet) broken = e.message; else if (e instanceof Script.ScriptError) bad(e.message); else if (e.status === 400) bad(`Binance не знает пары ${f.sym}/USDT. Проверьте название монеты.`);
       else if (e.status || e.name === 'TypeError' || e.name === 'TimeoutError' || e.name === 'AbortError') { console.warn(e); bad('Не удалось загрузить историю. Проверьте интернет или VPN: в некоторых сетях Binance недоступен.'); }
       else { console.error(e); bad('Проверка сломалась: ' + e.message); }
     } finally { busy = false; $('go').disabled = $('rerun').disabled = false; }
+    return broken;
   }
   function overlay(t) { $('overlay').hidden = !t; if (t) $('overlay').textContent = t; }
 
@@ -183,6 +188,62 @@
     $('trades').replaceChildren(th, tb); state();
   }
 
+  // ---------- языковая модель ----------
+  const session = { get() { try { return JSON.parse(sessionStorage.getItem('fitil.ai')); } catch { return null; } }, set(v) { try { if (v) sessionStorage.setItem('fitil.ai', JSON.stringify(v)); else sessionStorage.removeItem('fitil.ai'); } catch { /* приватный режим */ } } };
+  const forget = () => { try { localStorage.removeItem('fitil.ai'); } catch { /* приватный режим */ } session.set(null); };
+  const ai = { key: '', model: 'claude-opus-5-6', spent: 0, stop: null, chat: [] };
+  const usd = v => (v < 0.01 ? 'меньше 0,01 $' : num(v, 2) + ' $');
+  function aiState() {
+    $('aiName').textContent = ai.key ? `Claude ${AI.MODELS[ai.model][0].split(',')[0]}` : 'простой разбор'; $('aiOff').hidden = !ai.key; $('aiKey').value = ''; $('aiKey').placeholder = ai.key ? 'ключ сохранён' : 'sk-ant-…';
+    $('aiModel').value = ai.model; $('textLabel').textContent = ai.key ? 'Опишите стратегию, вставьте скрипт или спросите о результате' : 'Опишите стратегию или вставьте скрипт индикатора (Pine Script)';
+  }
+  for (const m in AI.MODELS) option($('aiModel'), m, AI.MODELS[m][0]);
+  const aiMsg = (t, err) => { $('aiMsg').textContent = t; $('aiMsg').className = 'msg' + (err ? ' err' : ''); };
+  $('aiForm').onsubmit = async e => {
+    e.preventDefault(); const key = $('aiKey').value.trim() || ai.key, model = $('aiModel').value;
+    if (!key) { aiMsg('Вставьте ключ.', true); return; }
+    if (!/^sk-ant-[\w-]{20,}$/.test(key) || key.startsWith('sk-ant-admin')) { aiMsg('Нужен обычный ключ Claude API, он начинается с sk-ant-. Ключ администратора не подойдёт.', true); return; }
+    $('aiSave').disabled = true; aiMsg('Проверяю ключ, это бесплатно…');
+    try {
+      await AI.verify(key, model); ai.key = key; ai.model = model; forget(); const v = { key, model }; if ($('aiKeep').checked) store.set('ai', v); else session.set(v);
+      aiState(); aiMsg('Готово: запросы теперь читает Claude.');
+    } catch (x) { aiMsg(x.message, true); } finally { $('aiSave').disabled = false; }
+  };
+  $('aiOff').onclick = () => { if (ai.stop) ai.stop.abort(); forget(); ai.key = ''; ai.chat = []; $('aiKeep').checked = false; aiState(); aiMsg('Ключ удалён из браузера. Работает простой разбор.'); };
+  $('aiStop').onclick = () => { if (ai.stop) ai.stop.abort(); };
+
+  async function askAi(words, code) {
+    if (busy) return; busy = true; $('go').disabled = $('rerun').disabled = true; $('aiStop').hidden = false; ai.stop = new AbortController();
+    const signal = AbortSignal.any ? AbortSignal.any([ai.stop.signal, AbortSignal.timeout(3e5)]) : ai.stop.signal, before = { script: $('code').value, rules, title }, t0 = Date.now(), chat = ai.chat.slice(); let line = null, paid = 0, fix = null, tick = null;
+    const idle = () => { clearInterval(tick); if (line) line.remove(); line = null; busy = false; $('go').disabled = $('rerun').disabled = false; };
+    let form = {}; try { const f = readForm(); form = { coin: f.sym, timeframe: f.tf, days: f.span, direction: f.dir, size_percent: f.size * 100, stop: lvlText(f.sl) || 'none', take: lvlText(f.tp) || 'none', trailing: lvlText(f.trail) || 'none', breakeven: f.be }; } catch { /* в поле ошибка: модель задаст значение сама */ }
+    const result = AI.summary(res), back = () => { $('code').value = before.script; rules = before.rules; title = before.title; };
+    try {
+      for (let n = 1; n <= 3; n++) {
+        busy = true; $('go').disabled = $('rerun').disabled = true; line = say('it', n > 1 ? 'Скрипт не запустился, модель исправляет…' : 'Claude думает…', 'wait'); const text = line.firstChild, base = text.textContent;
+        tick = setInterval(() => { text.textContent = `${base} ${Math.round((Date.now() - t0) / 1000)} с`; }, 1000);
+        let a; try { a = await AI.ask({ key: ai.key, model: ai.model, words: Script.words(), signal, context: { words, code, chat, script: before.script, form, result, fix } }); } finally { idle(); }
+        paid += a.cost;
+        if (a.action === 'answer') { say('it', a.reply || 'Модель не дала ответа. Спросите иначе.'); talk(words, code, a.reply); break; }
+        const { form: next, bad } = AI.toForm(a.settings), script = a.script || (fix ? fix.script : before.script);
+        if (!script.trim()) { say('it', [a.reply, 'Проверять пока нечего: опишите, когда входить в сделку.']); talk(words, code, a.reply); break; }
+        let err = null; try { Script.compile(script); } catch (x) { if (!(x instanceof Script.ScriptError)) throw x; err = x.message; }
+        if (!err) {
+          if (a.script) { rules = null; title = ''; $('code').value = script; }
+          fill(next); if (bad.length) say('it', `Модель предложила неверные настройки (${bad.join(', ')}), они не изменены.`, 'err');
+          const card = say('it', a.reply); err = await check([], true, true); if (err) card.remove();
+        }
+        if (!err) { talk(words, code, a.reply); break; }
+        fix = { script, error: err };
+        if (n === 3 || signal.aborted) { if (a.script) back(); say('it', ['Модель не смогла написать рабочий скрипт. Последняя ошибка: ' + err, 'Прежний скрипт оставлен. Попробуйте описать стратегию проще.'], 'err'); break; }
+      }
+    } catch (x) {
+      idle(); if (fix) back(); paid += x.cost || 0; if (!(x instanceof AI.AiError)) console.error(x); say('it', x instanceof AI.AiError ? x.message : 'Запрос к модели сломался: ' + x.message, x.kind === 'stop' ? '' : 'err');
+      if (x.kind === 'key') { $('aiBox').open = true; aiMsg(x.message, true); }
+    } finally { idle(); ai.stop = null; $('aiStop').hidden = true; ai.spent += paid; if (ai.spent) $('aiCost').textContent = `Запрос: примерно ${usd(paid)}. С открытия страницы: ${usd(ai.spent)}.`; save(); }
+  }
+  const talk = (words, code, reply) => { ai.chat.push({ who: 'user', text: words + (code ? ' [pasted a script]' : '') }, { who: 'assistant', text: reply }); ai.chat = ai.chat.slice(-8); };
+
   // ---------- события и запуск ----------
   $('ask').onsubmit = e => { e.preventDefault(); ask($('text').value); };
   $('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer: coarse)').matches && !$('text').value.includes('\n')) { e.preventDefault(); $('ask').requestSubmit(); } };
@@ -195,5 +256,7 @@
   fill({ sym: 'BTC', tf: '1h', span: 90, dir: 'long', size: 1, ...(old && old.form) });
   if (old && old.code) { $('code').value = old.code; rules = old.rules || null; title = old.title || ''; }
   say('it', old && old.code ? ['Прошлая стратегия сохранилась в настройках.', 'Напишите новую, уточните прошлую («добавь стоп 2 %») или нажмите «Проверить с этими настройками».'] : ['Напишите, когда покупать и когда продавать. Я проверю это на истории и покажу каждую сделку.', 'Можно вставить и готовый скрипт индикатора из TradingView.']);
-  state();
+  const kept = store.get('ai', null), known = kept || session.get();
+  if (known && typeof known.key === 'string' && known.key) { ai.key = known.key; if (AI.MODELS[known.model]) ai.model = known.model; $('aiKeep').checked = !!kept; }
+  aiState(); state();
 })();

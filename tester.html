@@ -2,13 +2,13 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.binance.com https://data-api.binance.vision; base-uri 'none'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.anthropic.com https://api.binance.com https://data-api.binance.vision; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Тестер стратегий: Фитиль</title>
 <meta name="description" content="Опишите стратегию словами или вставьте скрипт индикатора: проверка на истории Binance и показ сделок как видео.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <header class="top">
@@ -27,10 +27,27 @@
     <h2 id="askTitle">Что проверить</h2>
     <div class="log" id="log" role="log" aria-label="Переписка с тестером"></div>
     <form id="ask">
-      <label for="text">Опишите стратегию или вставьте скрипт индикатора (Pine Script)</label>
+      <label for="text" id="textLabel">Опишите стратегию или вставьте скрипт индикатора (Pine Script)</label>
       <textarea id="text" rows="4" placeholder="Покупай, когда RSI ниже 30, продавай, когда выше 70. Стоп 3 %"></textarea>
       <button class="primary" id="go" type="submit">Проверить</button>
+      <button class="ghost" id="aiStop" type="button" hidden>Остановить запрос</button>
     </form>
+    <p class="note" id="aiCost" role="status"></p>
+    <details class="ai" id="aiBox">
+      <summary>Кто читает запрос: <b id="aiName">простой разбор</b></summary>
+      <form id="aiForm" autocomplete="off">
+        <p class="note">С ключом Claude API запросы читает настоящая языковая модель: понимает свободную речь, пишет и переделывает скрипты, отвечает на вопросы о результате. Каждый запрос платный, деньги списываются с вашего счёта в Claude Console.</p>
+        <label for="aiKey">Ключ Claude API</label>
+        <input id="aiKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+        <label for="aiModel">Модель</label>
+        <select id="aiModel"></select>
+        <label class="check"><input type="checkbox" id="aiKeep"> <span>Запомнить ключ в этом браузере<small>Иначе он забудется, когда вы закроете вкладку</small></span></label>
+        <button class="primary" id="aiSave" type="submit">Проверить ключ и включить</button>
+        <button class="ghost" id="aiOff" type="button" hidden>Удалить ключ</button>
+        <p class="msg" id="aiMsg" role="status"></p>
+        <p class="note">Ключ создаётся на <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">platform.claude.com</a>. Заведите для этой страницы отдельный ключ с лимитом расходов и не вводите его на чужом компьютере. Ключ хранится только в вашем браузере. Он, ваши запросы, скрипт и итоги проверки отправляются напрямую в Anthropic, владельцу сайта они не видны. Для Opus 5.6 Anthropic хранит запросы 30 дней.</p>
+      </form>
+    </details>
     <div class="chips" id="chips" role="group" aria-label="Примеры"></div>
   </section>
 
@@ -86,7 +103,7 @@
     <details>
       <summary>Что понимает тестер</summary>
       <p class="note">Словами: RSI, EMA и SMA, MACD, Боллинджер, Supertrend, стохастик, CCI, MFI, ADX, VWAP, объём, максимум и минимум за N свечей, рост или падение на N %, поглощение, молот, несколько свечей подряд. Условия соединяются через «и» и «или». Можно назвать монету, таймфрейм, период, стоп, тейк, трейлинг, безубыток и долю счёта, а потом уточнять: «добавь стоп 2 %», «теперь на ETH, 15 минут», «добавь фильтр: цена выше EMA 200».</p>
-      <p class="note">Это разбор по правилам, а не языковая модель: свободный разговор он не поддержит. Поэтому перед результатом тестер пишет, как понял запрос.</p>
+      <p class="note">Без ключа это разбор по правилам, а не языковая модель: свободный разговор он не поддержит. Поэтому перед результатом тестер пишет, как понял запрос. С ключом Claude API запрос читает языковая модель, словарь выше её не ограничивает.</p>
       <p class="note">Скрипты: основная часть Pine Script 4–5 — функции ta.* и math.*, var, if, for, while, switch, свои функции, strategy.entry, close и exit, plotshape. Если в скрипте только линии, тестер сам берёт правило входа и пишет какое. Не поддерживаются другие таймфреймы (security), массивы, доборы и частичные выходы.</p>
     </details>
   </section>
@@ -96,12 +113,13 @@
   <p>Котировки Binance. Сделки виртуальные: сигнал на закрытии свечи, сделка по открытию следующей, комиссия 0,1 % за вход и за выход, без плеча. Если свеча задела и стоп, и тейк, считается стоп. Прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/common.js?v=8"></script>
-<script src="js/core.js?v=8"></script>
-<script src="js/chart.js?v=8"></script>
-<script src="js/script.js?v=8"></script>
-<script src="js/prompt.js?v=8"></script>
-<script src="js/replay.js?v=8"></script>
-<script src="js/tester.js?v=8"></script>
+<script src="js/common.js?v=9"></script>
+<script src="js/core.js?v=9"></script>
+<script src="js/chart.js?v=9"></script>
+<script src="js/script.js?v=9"></script>
+<script src="js/prompt.js?v=9"></script>
+<script src="js/ai.js?v=9"></script>
+<script src="js/replay.js?v=9"></script>
+<script src="js/tester.js?v=9"></script>
 </body>
 </html>
