@@ -1,4 +1,4 @@
-/* Страница: котировки Binance, сигналы, обучение нейросети и демо-счёт. */
+/* Главная страница: котировки Binance, сигналы по индикаторам, демо-счёт и бот. */
 (function () {
   'use strict';
   document.getElementById('noScripts').remove();
@@ -6,7 +6,7 @@
   const INTERVALS = { '5m': '5 мин', '15m': '15 мин', '1h': '1 час', '4h': '4 часа', '1d': '1 день' };
   const MS = { '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
   const WS = ['wss://stream.binance.com:9443', 'wss://data-stream.binance.vision'];
-  const HISTORY = 5000, START_CASH = 10000;
+  const HISTORY = 3000, START_CASH = 10000;
   const $ = id => document.getElementById(id);
 
   const { store, num, fmtPrice, money, signed, pct, cls, when, rest, klines } = Common;
@@ -14,7 +14,7 @@
   const ACTION = { buy: 'Покупать', sell: 'Продавать', wait: 'Ждать' };
 
   // ---------- состояние ----------
-  const S = { sym: 'BTC', tf: '1h', k: [], run: 0, model: null, an: null, training: false };
+  const S = { sym: 'BTC', tf: '1h', k: [], run: 0, an: null };
   const saved = store.get('view', {});
   if (COINS[saved.sym]) S.sym = saved.sym;
   if (INTERVALS[saved.tf]) S.tf = saved.tf;
@@ -84,23 +84,18 @@
   function analyse() {
     const k = S.k.slice(0, -1);
     if (k.length < Core.WARMUP + 1) { S.an = null; return; }
-    const ind = Core.indicators(k), i = k.length - 1, m = S.model;
-    const p = m ? m.predict(k, ind, i) : null;
-    const an = S.an = { ind, p, now: Core.score(k, ind, i, p), atr: ind.atr[i], rsi: ind.rsi[i], close: k[i].c, marks: [] };
-    if (m) {
-      an.k = k;
-      an.bt = Core.backtest(k, j => Core.score(k, ind, j, m.predict(k, ind, j)).action, m.testFrom);
-      for (const t of an.bt.trades) { an.marks.push({ i: t.in, side: 'buy' }); if (t.out != null) an.marks.push({ i: t.out, side: 'sell' }); }
-    }
-    renderSignal(); renderBacktest();
+    const ind = Core.indicators(k), i = k.length - 1;
+    const an = S.an = { ind, now: Core.score(k, ind, i), atr: ind.atr[i], rsi: ind.rsi[i], close: k[i].c, marks: [], own: Mine.compute(k, { tf: S.tf, name: S.sym + 'USDT' }) };
+    for (const t of Core.backtest(k, j => Core.score(k, ind, j).action, Core.WARMUP).trades) { an.marks.push({ i: t.in, side: 'buy' }); if (t.out != null) an.marks.push({ i: t.out, side: 'sell' }); }
+    renderSignal();
   }
 
   async function open() {
     const run = ++S.run;
-    S.k = []; S.model = null; S.an = null; S.training = false;
+    S.k = []; S.an = null;
     store.set('view', { sym: S.sym, tf: S.tf });
     chart.boxes = []; chart.scale = 1; chart.shift = 0; chart.auto = true; chart.set([], null, []);
-    overlay('Загрузка котировок…'); renderHead(); renderSignal(); renderBacktest(); renderModel();
+    overlay('Загрузка котировок…'); renderHead(); renderSignal();
     try {
       const k = await klines(S.sym, S.tf, HISTORY);
       if (run !== S.run) return;
@@ -109,28 +104,9 @@
     } catch (e) {
       if (run !== S.run) return;
       overlay('Не удалось загрузить котировки. Проверьте интернет или VPN: в некоторых сетях Binance недоступен.', open);
-      link('off', 'Нет связи с биржей'); $('nnState').textContent = 'Нет котировок для обучения'; return;
+      link('off', 'Нет связи с биржей'); return;
     }
-    overlay(null); analyse(); dirty = true; connect(); train(7);
-  }
-
-  let trainSeed = 7;
-  async function train(seed) {
-    const run = S.run, k = S.k.slice(0, -1);
-    if (S.training) return;
-    if (k.length < 600) { $('nnState').textContent = 'Слишком короткая история: нужно хотя бы 600 свечей'; return; }
-    S.training = true; trainSeed = seed; $('retrain').disabled = true;
-    const m = await NN.train(k, Core.indicators(k), {
-      seed, cancelled: () => run !== S.run,
-      onEpoch: (h, max) => {
-        if (run !== S.run) return;
-        $('nnState').textContent = `Обучается: эпоха ${h.length} из ${max}`;
-        drawLoss(h, max);
-      }
-    });
-    if (!m || run !== S.run) return;
-    S.training = false; S.model = m; $('retrain').disabled = false;
-    analyse(); renderModel(); dirty = true;
+    overlay(null); analyse(); dirty = true; connect();
   }
 
   async function runScan() {
@@ -139,7 +115,7 @@
       try {
         const k = (await klines(c, tf, 300)).slice(0, -1);
         if (tf !== S.tf) return;
-        scan[c] = Core.score(k, Core.indicators(k), k.length - 1, null).action; dirty = true;
+        scan[c] = Core.score(k, Core.indicators(k), k.length - 1).action; dirty = true;
       } catch { delete scan[c]; }
     }
   }
@@ -154,9 +130,9 @@
     persist();
   }
   function close(p, price, why, t = Date.now()) {
-    const got = p.qty * price * (1 - Core.FEE);
+    let got = Core.worth(p, price); if (Math.abs(got - p.cost) < 1e-6) got = p.cost;
     acc.cash += got; acc.positions = acc.positions.filter(x => x.id !== p.id);
-    acc.history.unshift({ sym: p.sym, tf: p.tf, sl: p.sl, tp: p.tp, in: p.t, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, t, why });
+    acc.history.unshift({ sym: p.sym, side: p.side || 'long', tf: p.tf, sl: p.sl, tp: p.tp, in: p.t, entry: p.entry, exit: price, pnl: got - p.cost, rel: got / p.cost - 1, t, why });
     acc.history.length = Math.min(acc.history.length, 1000);
     persist();
   }
@@ -200,8 +176,15 @@
     if (stale.has(sym)) return;
     for (const p of acc.positions.filter(x => x.sym === sym)) {
       if (Core.moveStop(p, price)) { p.mt = Date.now(); persist(); }
-      if (p.sl && price <= p.sl) close(p, price, Core.stopName(p)); else if (p.tp && price >= p.tp) close(p, price, 'Тейк');
+      const d = p.side === 'short' ? -1 : 1;
+      if (p.sl && d * (price - p.sl) <= 0) close(p, price, Core.stopName(p)); else if (p.tp && d * (price - p.tp) >= 0) close(p, price, 'Тейк');
     }
+  }
+  /* Кнопка «В безубыток» у открытой сделки, своей или бота. */
+  function toBe(id) {
+    const p = acc.positions.find(x => String(x.id) === id); let r;
+    if (id === 'bot') r = Bot.toBreakEven(); else if (p && quotes[p.sym]) { r = Core.toBreakEven(p, quotes[p.sym].price); if (r === 'set') p.mt = Date.now(); persist(); }
+    if (r) $('posMsg').textContent = { set: 'Стоп стоит в безубытке: если цена вернётся, сделка закроется в ноль с учётом комиссий.', wait: 'Цена ещё не покрыла комиссии. Стоп сам встанет в безубыток, когда дойдёт до нужного уровня. Нажмите ещё раз, чтобы отменить.', off: 'Перенос в безубыток отменён.', have: 'Стоп уже стоит в безубытке или лучше.' }[r];
   }
   const say = (t, err) => { $('orderMsg').textContent = t; $('orderMsg').className = 'msg' + (err ? ' err' : ''); };
 
@@ -268,10 +251,6 @@
       $('readout').innerHTML = `${when(c.t)} &nbsp; Откр. ${fmtPrice(c.o)} &nbsp; Макс. ${fmtPrice(c.h)} &nbsp; Мин. ${fmtPrice(c.l)} &nbsp; Закр. ${fmtPrice(c.c)} &nbsp; <span class="${cls(d)}">${pct(d)}</span>`;
     }
   });
-  const lossChart = new Charts.LineChart($('lossChart'), { fmt: v => num(v, 3) });
-  const eqChart = new Charts.LineChart($('eqChart'), { fmt: v => num(v, 2) });
-  const drawLoss = (h, max) => lossChart.set([{ name: 'обучение', color: 'a', v: h.map(x => x.train) }, { name: 'проверка', color: 'b', v: h.map(x => x.val) }], i => 'эпоха ' + (i + 1), max);
-
   function overlay(text, again) {
     const o = $('overlay'); o.hidden = !text; o.textContent = text || '';
     if (again) { const b = document.createElement('button'); b.className = 'ghost'; b.type = 'button'; b.textContent = 'Повторить'; b.onclick = again; o.append(b); }
@@ -316,7 +295,6 @@
     if (!a) { $('votes').innerHTML = ''; $('levels').textContent = ''; return; }
     const v = a.now.votes, word = x => (x > 0.15 ? '<span class="up">▲ за рост</span>' : x < -0.15 ? '<span class="down">▼ за падение</span>' : 'нейтрально');
     const list = [
-      ['Нейросеть', a.p == null ? 'ещё обучается' : `вероятность роста ${num(a.p * 100, 0)} %`, a.p == null ? '—' : word(v.nn)],
       ['Тренд', 'EMA 20 против EMA 50', word(v.trend)],
       ['Импульс', 'гистограмма MACD', word(v.macd)],
       ['RSI', `${num(a.rsi, 0)} из 100`, word(v.rsi)],
@@ -327,34 +305,12 @@
       ? `Расчётные уровни: стоп ${fmtPrice(a.close - Core.STOP * a.atr)}, цель ${fmtPrice(a.close + Core.TARGET * a.atr)}.`
       : `Обновится после закрытия текущей свечи (${INTERVALS[S.tf]}).`;
   }
-  function renderModel() {
-    const m = S.model;
-    if (!m) { $('acc').textContent = '—'; $('nnVerdict').textContent = ''; $('nnInfo').textContent = ''; $('retrain').disabled = true; $('nnState').textContent = 'Ждёт котировки'; return; }
-    $('nnState').textContent = `Обучена на ${S.sym}, ${INTERVALS[S.tf]}. Лучшая эпоха: ${m.bestEpoch}`;
-    $('acc').innerHTML = `${num(m.acc * 100, 1)} % <small>± ${num(m.margin * 100, 1)}</small>`;
-    $('nnVerdict').textContent = m.proven
-      ? 'На этом отрезке сеть угадывала чаще, чем можно объяснить случайностью. Это не гарантирует того же дальше.'
-      : 'Преимущество не доказано: такой результат мог получиться случайно. Не полагайтесь на этот прогноз.';
-    $('nnInfo').textContent = `Прогноз на ${Core.HORIZON} свечей вперёд. Простое правило «всегда одно направление» дало ${num(m.baseline * 100, 1)} %. Сеть ${m.net.sizes.join('–')}, параметров: ${m.net.paramCount}. Свечей: обучение ${m.counts.train}, проверка ${m.counts.val}, тест ${m.counts.test}.`;
-    drawLoss(m.history);
-  }
   function table(el, head, body, empty) {
     el.innerHTML = body.length
       ? `<thead><tr>${head.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>`
       : `<tbody><tr><td class="empty">${empty}</td></tr></tbody>`;
   }
   const colored = (v, t) => `<span class="${cls(v)}">${t}</span>`;
-  function renderBacktest() {
-    const bt = S.an && S.an.bt;
-    if (!bt) { $('btStats').innerHTML = ''; eqChart.set([{ v: [], color: 'a' }], () => ''); table($('btTrades'), [], [], 'Появятся после обучения.'); return; }
-    const k = S.an.k;
-    eqChart.set([{ name: 'по сигналам', color: 'a', v: bt.equity.map(x => x.v) }, { name: 'держать', color: 'b', v: bt.hold.map(x => x.v) }], i => new Date(bt.equity[i].t).toLocaleDateString('ru-RU'));
-    const st = [['По сигналам', pct(bt.ret, 1), bt.ret], ['Купить и держать', pct(bt.holdRet, 1), bt.holdRet], ['Худшая просадка', '−' + num(bt.maxDD * 100, 1) + ' %', 0], ['Сделок', bt.trades.length, 0], ['Прибыльных', bt.winRate == null ? '—' : num(bt.winRate * 100, 0) + ' %', 0]];
-    $('btStats').innerHTML = st.map(s => `<div><dt>${s[0]}</dt><dd class="${cls(s[2])}">${s[1]}</dd></div>`).join('');
-    table($('btTrades'), ['Вход', 'Цена входа', 'Выход', 'Цена выхода', 'Результат'],
-      bt.trades.slice().reverse().map(t => [when(k[t.in].t), fmtPrice(t.entry), t.out == null ? 'открыта' : when(k[t.out].t), t.exit == null ? '—' : fmtPrice(t.exit), colored(t.pnl, pct(t.pnl))]),
-      'На тестовом отрезке сигналов на покупку не было.');
-  }
   const goButton = (p, tf) => !COINS[p.sym] ? p.sym : `<button class="link-btn" type="button" data-go="${p.sym}" data-tf="${INTERVALS[tf] ? tf : S.tf}" title="Показать на графике">${p.sym}</button>`;
   const sideText = p => (p.side === 'short' ? '<span class="down">▼ Шорт</span>' : '<span class="up">▲ Лонг</span>');
   let shownHistory = null;
@@ -366,27 +322,27 @@
     const key = [bot.length, bot[0] && bot[0].t, mine.length, mine[0] && mine[0].t].join() + S.tf;
     if (key === shownHistory) return;
     shownHistory = key;
-    const all = bot.map(h => ({ ...h, who: 'ИИ' })).concat(mine.map(h => ({ ...h, who: 'Вы' }))).sort((x, y) => y.t - x.t);
+    const all = bot.map(h => ({ ...h, who: 'Бот' })).concat(mine.map(h => ({ ...h, who: 'Вы' }))).sort((x, y) => y.t - x.t);
     const wins = all.filter(h => h.pnl > 0).length, sum = all.reduce((s, h) => s + h.pnl, 0);
     $('historySum').innerHTML = all.length ? `Сделок ${all.length}, винрейт ${num(wins / all.length * 100, 0)} %, итог ${colored(sum, signed(sum) + ' USDT')}` : '';
     table($('history'), ['Монета', 'Сторона', 'Кто', 'Закрыта', 'Вход', 'Выход', 'PnL', 'Причина'],
       all.slice(0, 500).map(h => [goButton(h, h.tf), sideText(h), h.who, when(h.t), fmtPrice(h.entry), fmtPrice(h.exit), colored(h.pnl, `${signed(h.pnl)} USDT (${pct(h.rel)})`), h.why]),
-      'Закрытых сделок пока нет. Здесь появятся и сделки ИИ, и ваши.');
+      'Закрытых сделок пока нет. Здесь появятся и ваши сделки, и сделки бота.');
   }
 
   /* Все открытые позиции, ИИ и ручные, одной таблицей под графиком. */
   let shownPos = null;
   function renderPositions() {
     const list = Bot.positions().map(p => ({ p, key: 'b' + p.sym, bot: true })).concat(acc.positions.map(p => ({ p, key: 'm' + p.id })));
-    const key = list.map(x => x.key + x.p.t + (x.p.moved ? 'm' : '')).join() + '|' + S.sym;
+    const key = list.map(x => x.key + x.p.t + (x.p.moved ? 'm' : '') + (x.p.sl || '') + (x.p.mv ? 'w' : '')).join() + '|' + S.sym;
     if (key !== shownPos) {
       shownPos = key;
       table($('positions'), ['Монета', 'Сторона', 'Кто', 'Вложено', 'Вход', 'Сейчас', 'Стоп', 'Тейк', 'PnL', ''],
         list.map(({ p, key: id, bot }) => [
-          goButton(p, p.tf || (bot ? Bot.timeframe() : S.tf)),
-          sideText(p), bot ? 'ИИ' : 'Вы', num(p.cost, 2), fmtPrice(p.entry),
+          goButton(p, p.tf || S.tf),
+          sideText(p), bot ? 'Бот' : 'Вы', num(p.cost, 2), fmtPrice(p.entry),
           `<span data-now="${id}"></span>`, (p.sl ? fmtPrice(p.sl) : '—') + (p.mv ? `<br><small class="note">станет ${fmtPrice(p.mv.to)} при ${fmtPrice(p.mv.at)}</small>` : p.moved ? '<br><small class="note">перенесён</small>' : ''), p.tp ? fmtPrice(p.tp) : '—', `<span data-pnl="${id}"></span>`,
-          `<button class="ghost" type="button" ${bot ? `data-bot="${p.sym}"` : `data-close="${p.id}"`}>Закрыть</button>`]),
+          `<button class="ghost" type="button" data-be="${bot ? 'bot' : p.id}">В безубыток</button> <button class="ghost" type="button" ${bot ? `data-bot="${p.sym}"` : `data-close="${p.id}"`}>Закрыть</button>`]),
         'Открытых позиций пока нет.');
     }
     for (const { p, key: id } of list) {
@@ -410,11 +366,10 @@
     if (S.k.length) {
       chart.opts = { ema: $('showEma').checked, bb: $('showBb').checked, sig: $('showSig').checked };
       chart.boxes = $('showBoxes').checked ? boxes() : [];
-      chart.set(S.k, S.an && S.an.ind, S.an ? S.an.marks : []);
+      chart.set(S.k, S.an && S.an.ind, S.an ? S.an.marks : [], S.an && S.an.own);
     }
   }
   setInterval(frame, 250);
-  setInterval(() => Search.tick(), 300);
 
   // ---------- управление ----------
   function show(sym, tf) {
@@ -445,7 +400,6 @@
     g.onpointerup = g.onpointercancel = () => { g.onpointermove = null; };
   };
   $('grip').onkeydown = e => { const d = { ArrowDown: 30, ArrowUp: -30 }[e.key]; if (d) { e.preventDefault(); setHeight($('chartWrap').offsetHeight + d); } };
-  $('retrain').onclick = () => train(trainSeed + 1);
   $('quick').onclick = e => { const p = e.target.dataset.p; if (p) { $('amount').value = (Math.floor(acc.cash * p) / 100).toFixed(2).replace('.', ','); dirty = true; } };
   $('order').onsubmit = e => {
     e.preventDefault();
@@ -468,23 +422,25 @@
   $('positions').onclick = e => {
     const { close: id, bot, go, tf } = e.target.dataset, p = acc.positions.find(x => String(x.id) === id);
     if (p && quotes[p.sym]) close(p, quotes[p.sym].price, 'Вручную');
-    if (bot) Bot.closeOne(bot);
+    if (bot) Bot.closeOne();
+    const be = e.target.dataset.be; if (be) toBe(be);
     if (go) show(go, tf);
   };
   $('reset').onclick = () => {
-    if (!confirm('ИИ остановится, все сделки и история удалятся, баланс вернётся к 10 000 USDT. Сбросить?')) return;
+    if (!confirm('Бот остановится, все сделки и история удалятся, баланс вернётся к 10 000 USDT. Стратегии и индикаторы останутся. Сбросить?')) return;
     acc = { cash: START_CASH, positions: [], history: [] }; Bot.reset(); stale.clear(); away.n = away.pnl = 0; $('mineAway').textContent = ''; persist();
   };
-  Search.init({ coins: Object.keys(COINS), klines, store, table, num, pct, colored, when, use: s => { Bot.use(s); $('botTitle').scrollIntoView({ block: 'start' }); } });
   $('history').onclick = e => { const { go, tf } = e.target.dataset; if (go) show(go, tf); };
   // счёт изменился в другой вкладке: берём свежие данные, чтобы не затереть их старыми
   addEventListener('storage', e => {
     if (e.key === 'fitil.account') { acc = store.get('account', null) || { cash: START_CASH, positions: [], history: [] }; dirty = true; }
-    if (e.key === 'fitil.bot') Bot.sync();
+    if (e.key === 'fitil.bot' || e.key === 'fitil.strategies') Bot.sync();
   });
+  Mine.mount('mine', () => { analyse(); dirty = true; });
+  const adopt = p => { const { plan, ...x } = p; acc.positions.push({ ...x, id: Date.now() + Math.random() }); persist(); };
   const wallet = { cash: () => acc.cash, equity, add: d => { acc.cash = Math.max(0, acc.cash + d); persist(); } };
-  Bot.init({ wallet, coins: Object.keys(COINS), klines, quotes, store, table, num, fmtPrice, money, signed, pct, cls, colored, when, MS, ACTION, watch, touch: () => { dirty = true; } });
-  const setTheme = t => { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Светлая тема' : 'Тёмная тема'; chart.draw(); Bot.redraw(); lossChart.draw(); eqChart.draw(); };
+  Bot.init({ wallet, coins: Object.keys(COINS), klines, quotes, store, table, num, fmtPrice, money, signed, pct, cls, colored, when, MS, watch, adopt, touch: () => { dirty = true; } });
+  const setTheme = t => { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Светлая тема' : 'Тёмная тема'; chart.draw(); Bot.redraw(); };
   setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; store.set('theme', t); setTheme(t); };
 

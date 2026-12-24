@@ -1,16 +1,14 @@
-/* Индикаторы, признаки для нейросети, сигналы и бэктест.
+/* Индикаторы, сигналы, стопы и бэктест.
    Чистые функции без доступа к странице: их же проверяет test.js. */
 (function (root) {
   'use strict';
 
-  const HORIZON = 6;      // на сколько свечей вперёд смотрит прогноз
   const WARMUP = 60;      // столько первых свечей уходит на разгон индикаторов
   const THRESHOLD = 30;   // |оценка| выше порога = сигнал
   const FEE = 0.001;      // комиссия 0,1 % за сделку
   const STOP = 1.5, TARGET = 2.5; // стоп и цель в средних диапазонах свечи (ATR)
   const STYLES = { short: { stop: 1, target: 1.5 }, medium: { stop: STOP, target: TARGET }, long: { stop: 3, target: 6 }, run: { stop: 4, target: 10 }, tight: { stop: 3, target: 1 } };
   const MIN_TARGET = 0.005;       // цель не ближе 0,5 % от входа
-  const NOW_THRESHOLD = 10;       // оценка, при которой режим «сразу по рынку» уже покупает
   const LIMIT_GAP = 0.5, LIMIT_LIFE = 3; // лимитная заявка: на 0,5 ATR ниже цены, живёт 3 свечи
 
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -76,39 +74,8 @@
     };
   }
 
-  const FEATURE_COUNT = 16;
-
-  /* Признаки свечи i. Используют только данные до i включительно. */
-  function features(k, ind, i) {
-    const x = k[i], a = ind.atr[i] || x.c * 1e-6;
-    const ret = n => (x.c - k[i - n].c) / (a * Math.sqrt(n));
-    return [
-      ret(1), ret(3), ret(6), ret(12), ret(24),
-      (ind.rsi[i] - 50) / 50,
-      ind.macdh[i] / a,
-      (x.c - ind.ema20[i]) / a,
-      (ind.ema20[i] - ind.ema50[i]) / a,
-      (x.c - ind.bbMid[i]) / (ind.bbStd[i] || a),
-      Math.log(a / (ind.atrMean[i] || a)),
-      Math.log((x.v + 1e-9) / (ind.volMean[i] + 1e-9)),
-      x.v > 0 ? x.tb / x.v - 0.5 : 0,
-      (x.c - x.o) / a,
-      (x.h - Math.max(x.o, x.c)) / a,
-      (Math.min(x.o, x.c) - x.l) / a
-    ];
-  }
-
-  /* Хронологическое деление, по умолчанию 70/15/15. Между частями зазор в HORIZON свечей:
-     иначе ответы обучающей части заглядывали бы в проверочную. */
-  function split(n, [p, q] = [0.7, 0.85]) {
-    const last = n - HORIZON, total = last - WARMUP;
-    const a = WARMUP + Math.floor(total * p), b = WARMUP + Math.floor(total * q);
-    return { train: [WARMUP, a - HORIZON], val: [a, b - HORIZON], test: [b, last] };
-  }
-
-  /* Голоса индикаторов и общая оценка от -100 до +100.
-     p — вероятность роста от нейросети или null, если её нет. */
-  function score(k, ind, i, p) {
+  /* Голоса индикаторов и общая оценка от -100 до +100. */
+  function score(k, ind, i) {
     const a = ind.atr[i] || 1, r = ind.rsi[i];
     const z = (k[i].c - ind.bbMid[i]) / (ind.bbStd[i] || a);
     const votes = {
@@ -117,17 +84,8 @@
       rsi: r <= 30 ? 1 : r >= 70 ? -1 : 0,
       bb: z <= -2 ? 1 : z >= 2 ? -1 : 0
     };
-    let sum = votes.trend + votes.macd + votes.rsi + votes.bb, w = 4;
-    if (p != null) { votes.nn = clamp((p - 0.5) / 0.1, -1, 1); sum += 2 * votes.nn; w += 2; }
-    const value = sum / w * 100;
+    const value = (votes.trend + votes.macd + votes.rsi + votes.bb) / 4 * 100;
     return { value, votes, action: value >= THRESHOLD ? 'buy' : value <= -THRESHOLD ? 'sell' : 'wait' };
-  }
-
-  /* Оценка из голосов по выбранному источнику: всё вместе, только сеть, только индикаторы
-     или против индикаторов (ставка на разворот). */
-  function combine(v, source) {
-    const ind = v.trend + v.macd + v.rsi + v.bb;
-    return 100 * (source === 'nn' ? v.nn : source === 'ind' ? ind / 4 : source === 'contra' ? -ind / 4 : (ind + 2 * v.nn) / 6);
   }
 
   /* Стоп и цель для стиля торговли. Цель не ближе MIN_TARGET от входа:
@@ -164,11 +122,23 @@
     return { mv: { at, to } };
   }
 
+  /* Цена, по которой сделка закроется в ноль вместе с комиссиями за вход и выход. */
+  const bePrice = (entry, side = 'long') => (side === 'short' ? entry * (2 - 1 / (1 - FEE)) / (1 + FEE) : entry / (1 - FEE) ** 2);
+  /* Стоп в безубыток по кнопке. Цена уже за уровнем — стоп встаёт сразу ('set'), иначе ждёт её ('wait').
+     'have' — стоп и так не хуже. Повторное нажатие, пока стоп ждёт, отменяет ожидание ('off'). */
+  function toBreakEven(p, price) {
+    const d = p.side === 'short' ? -1 : 1, to = bePrice(p.entry, p.side);
+    if (p.sl && d * (p.sl - to) >= -1e-9 * to) return 'have';
+    if (d * (price - to) > 0) { p.sl = to; p.mv = null; p.moved = p.be = true; return 'set'; }
+    if (p.mv && p.byHand) { p.mv = null; p.byHand = false; return 'off'; }
+    p.mv = { at: p.entry + 1.5 * (to - p.entry), to }; p.be = p.byHand = true; return 'wait';
+  }
+
   /* Безубыток: пройдена доля f пути до тейка — стоп встаёт туда, где сделка закроется в ноль вместе с комиссиями.
      Для очень близкого тейка места на перенос нет, тогда null. */
   function breakEven(entry, tp, f, side = 'long') {
     const short = side === 'short', d = short ? -1 : 1, dist = Math.abs(tp - entry);
-    const to = short ? entry * (2 - 1 / (1 - FEE)) / (1 + FEE) : entry / (1 - FEE) ** 2;
+    const to = bePrice(entry, side);
     const path = Math.max(f * dist, 1.5 * Math.abs(to - entry));
     return f > 0 && path < dist ? { at: entry + d * path, to } : null;
   }
@@ -269,79 +239,6 @@
     };
   }
 
-  /* Сводит свечи монет на общую шкалу времени. list: [{ k, atr, from, values: { источник: оценки } }]. */
-  function align(list) {
-    const start = Math.max(...list.map(d => d.k[d.from].t));
-    const times = [...new Set(list.flatMap(d => d.k.filter(c => c.t >= start).map(c => c.t)))].sort((a, b) => a - b);
-    const idx = list.map(d => { const at = new Map(d.k.map((c, i) => [c.t, i])); return times.map(t => (at.has(t) ? at.get(t) : -1)); });
-    return { list, times, idx };
-  }
-
-  /* Торговля всеми монетами с одного счёта, как у ИИ-трейдера: не больше max позиций и заявок,
-     доля size на сделку, свободное место занимает самый сильный сигнал.
-     Для одной монеты и всего счёта совпадает с backtest. a и b — границы отрезка на шкале времени. */
-  function simulate(m, o, a, b) {
-    const { source = 'mix', th, exitTh = th, style, dir = 'both', limit = false, reentry = true, max = 1, size = 1, be = 0 } = o;
-    const n = m.list.length, pos = new Array(n).fill(null), ord = new Array(n).fill(null), blocked = new Array(n).fill(null), last = new Array(n).fill(0), sum = new Array(n).fill(0);
-    let cash = 1, eq = 1, busy = 0, trades = 0, wins = 0, shorts = 0, peak = 1, maxDD = 0;
-    const enter = (c, i, price, side) => {
-      const cost = Math.min(cash, eq * size); if (cost <= 1e-6) return;
-      const d = m.list[c]; cash -= cost; busy++;
-      const l = levels(price, d.atr[i - 1], style, side);
-      pos[c] = { side, entry: price, cost, qty: cost * (1 - FEE) / price, ...l, mv: be ? breakEven(price, l.tp, be, side) : null, be: true };
-    };
-    const exit = (c, price) => {
-      const p = pos[c], got = worth(p, price);
-      cash += got; busy--; pos[c] = null; trades++; sum[c] += got - p.cost;
-      if (got > p.cost * (1 + 1e-9)) wins++; // безубыток не победа if (p.side === 'short') shorts++;
-    };
-    for (let s = a + 1; s < b; s++) {
-      const want = [];
-      for (let c = 0; c < n; c++) {
-        const i = m.idx[c][s]; if (i < 1) continue;
-        const v = m.list[c].values[source][i - 1]; if (v == null) continue;
-        const lean = v >= th ? 'long' : v <= -th ? 'short' : null, side = lean && (dir === 'both' || dir === lean) ? lean : null;
-        if (side !== blocked[c]) blocked[c] = null;
-        if (pos[c] && (pos[c].side === 'long' ? v <= -exitTh : v >= exitTh)) exit(c, m.list[c].k[i].o);
-        if (ord[c] && (s > ord[c].until || (lean && lean !== ord[c].side))) { ord[c] = null; busy--; }
-        if (side && !pos[c] && !ord[c] && side !== blocked[c]) want.push({ c, i, side, power: Math.abs(v) });
-      }
-      if (want.length > 1) want.sort((x, y) => y.power - x.power);
-      for (const { c, i, side } of want) {
-        if (busy >= max) break;
-        const d = m.list[c];
-        if (!limit) enter(c, i, d.k[i].o, side);
-        else { ord[c] = { side, price: d.k[i - 1].c - (side === 'long' ? 1 : -1) * LIMIT_GAP * d.atr[i - 1], until: s + LIMIT_LIFE - 1 }; busy++; }
-      }
-      for (let c = 0; c < n; c++) {
-        const i = m.idx[c][s];
-        if (i >= 1) {
-          const k = m.list[c].k[i], q = ord[c]; let inside = false; last[c] = k.c;
-          if (q && (q.side === 'long' ? k.l <= q.price : k.h >= q.price)) {
-            const price = q.side === 'long' ? Math.min(k.o, q.price) : Math.max(k.o, q.price);
-            inside = price !== k.o; ord[c] = null; busy--;
-            eq = accountValue(cash, pos, last); enter(c, i, price, q.side);
-          }
-          const p = pos[c];
-          if (p) {
-            const hit = touch(p, k, inside);
-            if (hit) { exit(c, hit.price); blocked[c] = reentry ? null : p.side; }
-          }
-        }
-      }
-      eq = accountValue(cash, pos, last);
-      peak = Math.max(peak, eq); maxDD = Math.max(maxDD, 1 - eq / peak);
-    }
-    let hold = 0;
-    for (let c = 0; c < n; c++) {
-      const on = []; for (let s = a + 1; s < b; s++) if (m.idx[c][s] >= 0) { on.push(m.idx[c][s]); break; }
-      for (let s = b - 1; s > a; s--) if (m.idx[c][s] >= 0) { on.push(m.idx[c][s]); break; }
-      if (on.length === 2) hold += (m.list[c].k[on[1]].c * (1 - FEE) / m.list[c].k[on[0]].o - 1) / n;
-    }
-    return { ret: eq - 1, n: trades, wins, win: trades ? wins / trades : 0, shorts, maxDD, hold, up: sum.filter(x => x > 0).length, used: sum.filter(x => x !== 0).length, days: (m.times[b - 1] - m.times[a]) / 864e5 };
-  }
-  function accountValue(cash, pos, last) { let v = cash; for (let c = 0; c < pos.length; c++) if (pos[c]) v += worth(pos[c], last[c] || pos[c].entry); return v; }
-
-  const api = { HORIZON, WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, NOW_THRESHOLD, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, ownMove, breakEven, moveStop, stopName, touch, firstHit, worth, align, simulate, FEATURE_COUNT, clamp, ema, rolling, rsi, atr, indicators, features, split, score, combine, backtest };
+  const api = { WARMUP, THRESHOLD, FEE, STOP, TARGET, STYLES, MIN_TARGET, LIMIT_GAP, LIMIT_LIFE, levels, ownLevels, ownMove, bePrice, breakEven, toBreakEven, moveStop, stopName, touch, firstHit, worth, clamp, ema, rolling, rsi, atr, indicators, score, backtest };
   if (typeof module !== 'undefined') module.exports = api; else root.Core = api;
 })(this);

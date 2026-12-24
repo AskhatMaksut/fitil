@@ -727,6 +727,8 @@
         if (live && !pos) for (const s of ['long', 'short']) { const r = recs.get(c.t + s); if (r && !r.skip && !pos && !trades.some(x => x.rec === r)) { enter(i, r.entry, { side: s, id: r.id }, r.inside); inside = !!r.inside; } }
         if (pos) {
           const long = pos.side === 'long', d = long ? 1 : -1, tight = (a, b) => (a == null ? b : b == null ? a : long ? Math.max(a, b) : Math.min(a, b)), near = (a, b) => (a == null ? b : b == null ? a : long ? Math.min(a, b) : Math.max(a, b));
+          const hand = pos.rec && pos.rec.hand; // безубыток, поставленный рукой: действует со следующей свечи после нажатия
+          if (hand && c.t > hand.t && !pos.hand) { pos.hand = true; pos.be = true; if (hand.set) { pos.base = pos.sl = hand.to; pos.mv = null; pos.moved = true; } else pos.mv = { at: hand.at, to: hand.to }; }
           let sl = pos.base, tp = pos.goal, name = null; const held = later(c.t);
           for (const x of exits.values()) {
             if (x.from_entry !== undefined && x.from_entry !== '' && x.from_entry !== pos.id) continue;
@@ -783,21 +785,36 @@
     return e / n < 0.5 && (xx === 0 || xy / Math.sqrt(xx * yy) > 0.5);
   }
 
+  const isStrategy = prog => [...prog.info.calls].some(c => c === 'strategy.entry' || c === 'strategy.order');
+  /* Сигналы индикатора: метки, переменные или линии. o.src закрепляет выбор, сделанный раньше на других свечах. */
+  function signals(prog, k, o = {}) {
+    const r = run(prog, k, { tf: o.tf, name: o.name }), pin = o.src && o.src.from !== 'strategy' ? o.src : null;
+    const pick = list => { const buy = list.filter(m => m.kind === 'buy' && m.at.length), sell = list.filter(m => m.kind === 'sell' && m.at.length); return pin || buy.length || sell.length ? { buy: buy.flatMap(m => m.at), sell: sell.flatMap(m => m.at), names: [...buy, ...sell] } : null; };
+    let s = null, src, text = '';
+    if (pin) { src = pin; s = pin.from === 'lines' ? guess(k, r, prog.info.overlay, pin.rule) : pick(pin.from === 'vars' ? r.vars.filter(v => pin.names.includes(v.name)) : r.marks); }
+    else if ((s = pick(r.marks))) { src = { from: 'marks' }; text = 'сигналы — метки покупки и продажи самого индикатора'; }
+    else if ((s = pick(r.vars)) && s.buy.length && s.sell.length) { src = { from: 'vars', names: s.names.map(v => v.name) }; text = `сигналы — переменные ${s.names.map(v => '«' + v.name + '»').join(', ')}`; }
+    else if ((s = guess(k, r, prog.info.overlay))) { src = { from: 'lines', rule: s.rule }; text = `готовых сигналов в скрипте нет, поэтому взято правило: ${s.text}`; }
+    else fail('В скрипте нет ни сигналов, ни линий: торговать не по чему. Добавьте plot(…), plotshape(…) или strategy.entry(…).');
+    return { r, buy: new Set(s.buy), sell: new Set(s.sell), src, from: src.from, text };
+  }
+  /* Индикатор для графика: линии на цене и под ней, сигналы — номера свечей, на закрытии которых они появились. */
+  function study(prog, k, o = {}) {
+    let s;
+    if (isStrategy(prog)) { const t = test(prog, k, o), at = side => new Set(t.trades.filter(x => x.side === side).map(x => Math.max(0, x.in - (x.inside ? 0 : 1)))); s = { r: { plots: t.plots, lines: t.lines }, buy: at('long'), sell: at('short'), src: { from: 'strategy' } }; }
+    else s = signals(prog, k, o);
+    const plots = s.r.plots.filter(p => p.v.some(ok)).map(p => ({ title: p.title, v: p.v, price: prog.info.overlay !== false && onPrice(p, k) }));
+    const low = plots.filter(p => !p.price), size = p => { let m = 0; for (const v of p.v) if (ok(v)) m = Math.max(m, Math.abs(v)); return m; }, s0 = low[0] && size(low[0]);
+    return { over: plots.filter(p => p.price).slice(0, 4), pane: low.filter(p => size(p) < s0 * 8 && size(p) > s0 / 8 || p === low[0]).slice(0, 3), lines: low.length ? s.r.lines.slice(0, 4) : [], buy: s.buy, sell: s.sell, src: s.src };
+  }
+
   /* Полная проверка: сделки, счёт, линии для показа и пояснение, откуда взялись сигналы. */
   function test(prog, k, o = {}) {
     const opt = { dir: 'both', size: 1, sl: null, tp: null, trail: null, be: false, from: 0, ...o }, broker = Broker(k, opt), warns = new Set(prog.warns);
     let r, from = 'strategy', text = '', src = { from };
-    const trades = [...prog.info.calls].some(c => c === 'strategy.entry' || c === 'strategy.order');
-    if (trades) { r = run(prog, k, { ...o, broker }); }
+    if (isStrategy(prog)) { r = run(prog, k, { ...o, broker }); }
     else {
-      r = run(prog, k, o);
-      const pick = list => { const buy = list.filter(m => m.kind === 'buy' && m.at.length), sell = list.filter(m => m.kind === 'sell' && m.at.length); return buy.length || sell.length ? { buy: buy.flatMap(m => m.at), sell: sell.flatMap(m => m.at), names: [...buy, ...sell] } : null; };
-      let s = pick(r.marks);
-      if (s) { from = 'marks'; src = { from }; text = 'сигналы — метки покупки и продажи самого индикатора'; }
-      else if ((s = pick(r.vars)) && s.buy.length && s.sell.length) { from = 'vars'; src = { from, names: s.names.map(v => v.name) }; text = `сигналы — переменные ${s.names.map(v => '«' + v.name + '»').join(', ')}`; }
-      else if ((s = guess(k, r, prog.info.overlay))) { from = 'lines'; src = { from, rule: s.rule }; text = `готовых сигналов в скрипте нет, поэтому взято правило: ${s.text}`; }
-      else fail('В скрипте нет ни сигналов, ни линий: торговать не по чему. Добавьте plot(…), plotshape(…) или strategy.entry(…).');
-      const buy = new Set(s.buy), sell = new Set(s.sell);
+      const s = signals(prog, k, o); r = s.r; ({ from, text, src } = s); const { buy, sell } = s;
       R = { k, i: 0, tick: 0 };
       try { for (let i = 0; i < k.length; i++) { R.i = i; broker.step(i); if (buy.has(i) && !sell.has(i)) broker.signal('buy'); else if (sell.has(i) && !buy.has(i)) broker.signal('sell'); } } finally { R = null; }
     }
@@ -812,9 +829,7 @@
     const n = k.length - 1, opt = { dir: 'both', size: 1, sl: null, tp: null, trail: null, be: false, ...o, from: 0, live: { recs: o.recs || [], done: o.done, start: o.start } }, broker = Broker(k, opt), src = o.src || { from: 'strategy' };
     if (src.from === 'strategy') run(prog, k, { tf: o.tf, name: o.name, broker, open: true });
     else {
-      const past = k.slice(0, n), r = run(prog, past, { tf: o.tf, name: o.name }), take = (list, kind) => new Set(list.filter(m => m.kind === kind).flatMap(m => m.at));
-      const g = src.from === 'lines' ? guess(past, r, prog.info.overlay, src.rule) : null, list = src.from === 'vars' ? r.vars.filter(v => src.names.includes(v.name)) : r.marks;
-      const buy = g ? new Set(g.buy) : take(list, 'buy'), sell = g ? new Set(g.sell) : take(list, 'sell');
+      const { buy, sell } = signals(prog, k.slice(0, n), { tf: o.tf, name: o.name, src });
       R = { k, i: 0, tick: 0 };
       try { for (let i = 0; i <= n; i++) { R.i = i; broker.step(i); if (i < n && buy.has(i) !== sell.has(i)) broker.signal(buy.has(i) ? 'buy' : 'sell'); } } finally { R = null; }
     }
@@ -833,8 +848,6 @@
     return { start: START, end: eq[eq.length - 1], ret: eq[eq.length - 1] / START - 1, n: done.length, wins, win: done.length ? wins / done.length : null, dd, pf: loss ? gain / loss : null, hold: k[k.length - 1].c * (1 - FEE) ** 2 / k[from].o - 1, avg: done.length ? done.reduce((s, t) => s + t.pnl, 0) / done.length : null };
   }
 
-  /* Что умеет язык: этот список получает языковая модель. */
-  const words = () => ({ functions: [...Object.keys(B).filter(n => n !== 'timeframe.change'), ...Object.keys(SPECIAL)], values: [...Object.keys(ser), ...Object.keys(V), 'ta.vwap', 'ta.obv', 'ta.accdist'].filter(n => !['n', 'tr', 'period', 'tickerid'].includes(n)) });
-  const api = { words, compile, run, test, live, ScriptError, START };
+  const api = { compile, run, test, live, signals, study, ScriptError, START };
   if (typeof module !== 'undefined') module.exports = api; else root.Script = api;
 })(typeof window === 'undefined' ? {} : window);

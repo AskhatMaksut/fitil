@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const css = n => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
-  const palette = () => Object.fromEntries(['panel', 'line', 'soft', 'ink', 'ink2', 'up', 'down', 'a', 'b', 'action', 'onAction'].map(n => [n, css(n)]));
+  const palette = () => Object.fromEntries(['panel', 'line', 'soft', 'ink', 'ink2', 'up', 'down', 'a', 'b', 'c', 'd', 'e', 'f', 'action', 'onAction'].map(n => [n, css(n)]));
   const FONT = '12px Bahnschrift, "Segoe UI", system-ui, sans-serif';
 
   function setup(cv) {
@@ -101,14 +101,15 @@
     step() { return (this.cv.getBoundingClientRect().width - 72) / (this.count + 3); }
     pan(v) { this.auto = false; this.right = Math.round(Math.max(-Math.round(this.count * 0.6), Math.min(this.k.length - 20, v))); this.draw(); }
     zoom(f) { this.setCount(this.count * f); }
-    set(k, ind, marks) { this.k = k; this.ind = ind; this.marks = marks; this.draw(); }
+    /* own — свои индикаторы: over [{ v, color }], panes [{ title, items: [{ v, color, title }], lines }], marks. */
+    set(k, ind, marks, own) { this.k = k; this.ind = ind; this.marks = marks; this.own = own || null; this.draw(); }
 
     draw() {
       const { g, w, h } = setup(this.cv), k = this.k, ind = this.ind;
       if (!k.length || w < 100) return;
       // пока вид не двигали, держим справа место под зоны открытой сделки
       if (this.auto) this.right = this.boxes.some(b => b.t1 == null) ? -Math.round(this.count * 0.22) : 0;
-      const C = palette(), pw = w - 72, st = this.step(), bot = h - 22;
+      const C = palette(), pw = w - 72, st = this.step(), full = h - 22, own = this.own, panes = own ? own.panes.slice(0, 2) : [], bot = full * (1 - [0, .17, .3][panes.length]);
       const edge = k.length - this.right, end = Math.min(k.length, edge), start = Math.max(0, edge - this.count);
       const X = i => (i - (edge - this.count) + 0.5) * st;
       const H1 = bot * 0.66, V0 = bot * 0.68, V1 = bot * 0.79, R0 = bot * 0.83, R1 = bot;
@@ -118,6 +119,8 @@
         lo = Math.min(lo, k[i].l); hi = Math.max(hi, k[i].h); vm = Math.max(vm, k[i].v);
         if (this.opts.bb && ind && ind.bbStd[i]) { lo = Math.min(lo, ind.bbMid[i] - 2 * ind.bbStd[i]); hi = Math.max(hi, ind.bbMid[i] + 2 * ind.bbStd[i]); }
       }
+      const n0 = lo, x0 = hi, room = hi - lo;
+      if (own) for (const p of own.over) for (let i = start; i < end; i++) { const v = p.v[i]; if (v > n0 - room / 2 && v < x0 + room / 2) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
       const boxes = this.boxes.map(b => ({ ...b, i0: this.indexAt(b.t0), i1: b.t1 == null ? k.length - 1 : this.indexAt(b.t1) })).filter(b => b.i0 >= 0 && b.i0 < edge && b.i1 + 8 >= start);
       // очень далёкий уровень не растягивает график: иначе свечи сплющатся в линию
       const near = hi - lo, l0 = lo - near, h0 = hi + near;
@@ -158,13 +161,14 @@
         g.fillRect(x - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(1, Math.abs(Y(c.o) - Y(c.c))));
       }
       if (ind && this.opts.ema) { line(i => ind.ema20[i], C.a, Y); line(i => ind.ema50[i], C.b, Y); }
+      if (own) for (const p of own.over) line(i => p.v[i], C[p.color], Y);
       for (const b of boxes) this.labelBox(g, b, X, Y, st, C, pw);
-      if (this.opts.sig) {
-        for (const m of this.marks || []) {
+      {
+        for (const m of (this.opts.sig ? this.marks || [] : []).concat(own ? own.marks : [])) {
           if (m.i < start || m.i >= end) continue;
           const buy = m.side === 'buy', x = X(m.i), y = buy ? Y(k[m.i].l) + 8 : Y(k[m.i].h) - 8, d = buy ? 1 : -1;
           g.beginPath(); g.moveTo(x, y); g.lineTo(x - 7, y + 12 * d); g.lineTo(x + 7, y + 12 * d); g.closePath();
-          g.strokeStyle = C.panel; g.lineWidth = 4; g.stroke(); g.fillStyle = C.ink; g.fill();
+          g.strokeStyle = C.panel; g.lineWidth = 4; g.stroke(); g.fillStyle = m.own ? (buy ? C.up : C.down) : C.ink; g.fill();
         }
       }
       g.restore(); g.save(); g.beginPath(); g.rect(0, 0, pw, h); g.clip();
@@ -178,6 +182,19 @@
 
       g.restore();
 
+      panes.forEach((p, q) => {
+        const top = bot + (full - bot) / panes.length * q + 8, low = bot + (full - bot) / panes.length * (q + 1) - 3; let a = Infinity, b = -Infinity;
+        for (const it of p.items) for (let i = start; i < end; i++) { const v = it.v[i]; if (Number.isFinite(v)) { a = Math.min(a, v); b = Math.max(b, v); } }
+        for (const v of p.lines) if (Number.isFinite(a) && v > a - (b - a) && v < b + (b - a)) { a = Math.min(a, v); b = Math.max(b, v); }
+        g.strokeStyle = C.line; g.lineWidth = 1; hline(top - 5); if (!Number.isFinite(a)) return; if (a === b) { a -= 1; b += 1; }
+        const PY = v => low - (v - a) / (b - a) * (low - top); g.fillStyle = C.ink2; g.textAlign = 'left';
+        g.fillText(this.fmt(b), pw + 8, top + 4); g.fillText(this.fmt(a), pw + 8, low - 5);
+        g.save(); g.beginPath(); g.rect(0, top - 4, pw, low - top + 7); g.clip();
+        g.setLineDash([3, 3]); for (const v of p.lines) hline(PY(v)); g.setLineDash([]);
+        for (const it of p.items) line(i => it.v[i], C[it.color], PY, 1.5);
+        g.fillStyle = C.ink2; g.fillText(p.title, 8, top + 6); g.restore();
+      });
+
       const tag = (y, text, bg, fg) => { g.fillStyle = bg; g.fillRect(pw + 1, y - 9, 71, 18); g.fillStyle = fg; g.textAlign = 'left'; g.fillText(text, pw + 8, y); };
       const last = k[k.length - 1].c;
       if (last > lo && last < hi) {
@@ -188,7 +205,7 @@
       let idx = k.length - 1;
       if (this.hover && this.hover.x < pw) {
         idx = Math.max(start, Math.min(end - 1, Math.round(this.hover.x / st - 0.5 + edge - this.count)));
-        g.strokeStyle = C.ink2; g.globalAlpha = .7; g.beginPath(); g.moveTo(Math.round(X(idx)) + .5, 0); g.lineTo(Math.round(X(idx)) + .5, bot); g.stroke();
+        g.strokeStyle = C.ink2; g.globalAlpha = .7; g.beginPath(); g.moveTo(Math.round(X(idx)) + .5, 0); g.lineTo(Math.round(X(idx)) + .5, full); g.stroke();
         if (this.hover.y < H1) hline(this.hover.y);
         g.globalAlpha = 1;
         if (this.hover.y < H1) tag(this.hover.y, this.fmt(hi - (this.hover.y - 6) / (H1 - 6) * (hi - lo)), C.soft, C.ink);

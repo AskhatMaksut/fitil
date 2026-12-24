@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.binance.com https://data-api.binance.vision; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Торговля на истории: Фитиль</title>
+<meta name="description" content="Торгуйте на прошлых котировках Binance свеча за свечой, добавляйте свои индикаторы и создавайте стратегию для бота.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=13">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 16 24" width="16" height="24" aria-hidden="true"><path d="M8 0v24" stroke="currentColor" stroke-width="2"/><path d="M2 6h12v12H2z" fill="currentColor"/></svg>
+    Фитиль
+  </a>
+  <h1 class="page-name">Торговля на истории</h1>
+  <a class="ghost page-link" href="index.html">К живой торговле</a>
+  <button class="ghost" id="theme" type="button">Тема</button>
+</header>
+<p class="broken" id="noScripts">Скрипты не загрузились, поэтому страница сейчас не работает. Откройте её в обычном браузере (Chrome, Edge, Safari).</p>
+
+<main class="past">
+  <section class="panel wide" aria-label="Выбор истории">
+    <form id="begin" class="begin">
+      <label>Монета<input id="sym" list="coins" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12"><datalist id="coins"></datalist></label>
+      <label>Таймфрейм<select id="tf"></select></label>
+      <label>Начать с даты<input id="from" type="date"></label>
+      <button class="primary" id="go" type="submit">Начать</button>
+      <button class="ghost" id="random" type="button">Случайная дата</button>
+      <p class="msg" id="beginMsg" role="status"></p>
+    </form>
+  </section>
+
+  <section class="panel chart" aria-label="График">
+    <div class="chart-head">
+      <h2 class="pair" id="pair">—</h2>
+      <div class="price num" id="price">—</div>
+      <div class="num note" id="clock"></div>
+    </div>
+    <div class="readout num" id="readout"></div>
+    <div class="canvas-wrap" id="chartWrap">
+      <canvas id="chart" tabindex="0" role="img" aria-label="Свечной график прошлых котировок"></canvas>
+      <div class="overlay" id="overlay">Выберите монету и дату, затем нажмите «Начать».</div>
+    </div>
+    <div class="transport">
+      <button class="primary" id="next" type="button" disabled>Следующая свеча</button>
+      <button class="ghost" id="play" type="button" disabled>Пуск</button>
+      <label>Скорость <select id="speed"><option value="1">1 свеча в секунду</option><option value="3" selected>3 свечи в секунду</option><option value="10">10 свечей в секунду</option></select></label>
+    </div>
+    <div class="chart-foot">
+      <label><input type="checkbox" id="showEma" checked> <i class="key a"></i>EMA 20 <i class="key b"></i>EMA 50</label>
+      <label><input type="checkbox" id="showBb"> Полосы Боллинджера</label>
+      <label><input type="checkbox" id="showBoxes" checked> Сделки: стоп и тейк</label>
+      <button class="ghost" id="toEnd" type="button">Сбросить вид</button>
+    </div>
+  </section>
+
+  <aside class="side">
+    <section class="panel" aria-labelledby="tradeTitle">
+      <h2 id="tradeTitle">Сделка</h2>
+      <form id="order">
+        <div id="entry" class="bot-set">
+          <label for="amount">Сумма, USDT</label>
+          <input id="amount" inputmode="decimal" autocomplete="off" value="1000">
+          <div class="quick" id="quick"><button type="button" data-p="10">10 %</button><button type="button" data-p="25">25 %</button><button type="button" data-p="50">50 %</button><button type="button" data-p="100">Всё</button></div>
+        </div>
+        <div id="live" class="bot-set" hidden>
+          <p id="posName"></p>
+          <div class="figure num" id="posPnl"></div>
+          <p class="note num" id="posInfo"></p>
+          <button class="ghost be" id="toBe" type="button">Стоп в безубыток</button>
+          <p class="note" id="beNote" role="status"></p>
+        </div>
+        <label for="unit">Стоп и тейк</label>
+        <select id="unit"><option value="pct">В процентах от входа</option><option value="price">Ценой</option></select>
+        <div class="own">
+          <label>Стоп<input id="sl" inputmode="decimal" autocomplete="off" placeholder="нет"></label>
+          <label>Тейк<input id="tp" inputmode="decimal" autocomplete="off" placeholder="нет"></label>
+        </div>
+        <label for="auto" id="autoLabel">Безубыток</label>
+        <select id="auto"><option value="0">Только кнопкой</option><option value="0.3">Сам после 30 % пути к тейку</option><option value="0.5">Сам после 50 % пути к тейку</option><option value="0.7">Сам после 70 % пути к тейку</option></select>
+        <div class="sides" id="sides"><button class="primary long" id="long" type="button" disabled>Купить (лонг)</button><button class="primary short" id="short" type="button" disabled>Продать (шорт)</button></div>
+        <div class="bot-set" id="manage" hidden><button class="ghost" id="edit" type="button">Изменить стоп и тейк</button><button class="primary" id="close" type="button">Закрыть сделку</button></div>
+        <p class="msg" id="msg" role="status"></p>
+      </form>
+    </section>
+    <section class="panel" aria-labelledby="sumTitle">
+      <h2 id="sumTitle">Результат тренировки</h2>
+      <dl class="stats two" id="sum"></dl>
+      <p class="note">Отдельный учебный счёт на 10 000 USDT. С живым демо-счётом он не связан.</p>
+    </section>
+  </aside>
+
+  <section class="panel wide" aria-labelledby="mineTitle">
+    <h2 id="mineTitle">Свои индикаторы</h2>
+    <div id="mine"></div>
+  </section>
+
+  <section class="panel wide" aria-labelledby="makeTitle">
+    <div class="row-head"><h2 id="makeTitle">Стратегия из вашей торговли</h2><button class="primary" id="make" type="button" disabled>Создать стратегию</button></div>
+    <p class="note" id="makeNote">Закройте хотя бы одну сделку, а лучше десять. Сайт найдёт правило, которое ближе всего к вашим входам, и возьмёт ваши обычные стоп и тейк.</p>
+    <form id="plan" hidden>
+      <label class="stack">Когда входить<select id="rule"></select></label>
+      <p class="note" id="ruleNote"></p>
+      <label class="stack" id="wordsBox" hidden>Условия словами<textarea id="words" rows="3" placeholder="Покупай, когда RSI ниже 30 и цена выше EMA 200, продавай, когда RSI выше 70"></textarea></label>
+      <div class="fields">
+        <label>Название<input id="title" autocomplete="off" maxlength="60"></label>
+        <label>Направление<select id="dir"><option value="both">Лонг и шорт</option><option value="long">Только лонг</option><option value="short">Только шорт</option></select></label>
+        <label>Стоп, %<input id="psl" inputmode="decimal" autocomplete="off" placeholder="нет"></label>
+        <label>Тейк, %<input id="ptp" inputmode="decimal" autocomplete="off" placeholder="нет"></label>
+        <label>На сделку, % счёта<input id="psize" inputmode="decimal" autocomplete="off"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="pbe"> <span>Переносить стоп в безубыток на половине пути до тейка</span></label>
+      <div class="controls"><button class="primary" id="check" type="submit">Проверить стратегию</button><span class="msg" id="planMsg" role="status"></span></div>
+      <div id="found" hidden>
+        <div class="scroll"><table class="grid" id="compare"></table></div>
+        <p class="note" id="verdict"></p>
+        <div class="controls"><button class="primary" id="give" type="button">Сохранить и запустить бота</button><button class="ghost" id="keep" type="button">Только сохранить</button></div>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel wide" aria-labelledby="listTitle">
+    <div class="row-head"><h2 id="listTitle">Сделки тренировки</h2></div>
+    <div class="scroll history"><table class="grid" id="trades"></table></div>
+  </section>
+</main>
+
+<footer>
+  <p>Котировки Binance. Все сделки виртуальные, комиссия 0,1 % за вход и за выход, без плеча. Сделка открывается по закрытию последней видимой свечи. Если свеча задела и стоп, и тейк, считается стоп. Прошлые результаты не обещают будущих.</p>
+</footer>
+
+<script src="js/common.js?v=13"></script>
+<script src="js/core.js?v=13"></script>
+<script src="js/chart.js?v=13"></script>
+<script src="js/script.js?v=13"></script>
+<script src="js/prompt.js?v=13"></script>
+<script src="js/strategy.js?v=13"></script>
+<script src="js/mine.js?v=13"></script>
+<script src="js/replay.js?v=13"></script>
+<script src="js/history.js?v=13"></script>
+</body>
+</html>

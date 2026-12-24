@@ -6,9 +6,9 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Фитиль: криптосигналы и демо-торговля</title>
-<meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам и нейросети, демо-счёт на виртуальные деньги.">
+<meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам, торговля на истории, свои индикаторы, бот и демо-счёт.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=12">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 <header class="top">
@@ -17,8 +17,8 @@
     Фитиль
   </div>
   <div class="link" id="link" role="status">Подключение…</div>
-  <a class="ghost page-link" href="tester.html">Тестер стратегий</a>
-  <a class="ghost bot-link" href="#botTitle">ИИ-трейдер <b class="num" id="botTop"></b></a>
+  <a class="ghost page-link" href="history.html">Торговля на истории</a>
+  <a class="ghost bot-link" href="#botTitle">Бот <b class="num" id="botTop"></b></a>
   <div class="account">Демо-счёт <b id="equityTop">—</b></div>
   <button class="ghost" id="theme" type="button">Тема</button>
 </header>
@@ -29,7 +29,7 @@
   <nav class="panel markets" aria-label="Монеты">
     <div class="markets-head"><span>Монета</span><span>Цена и 24 ч</span></div>
     <div id="markets"></div>
-    <p class="note">Стрелка — сигнал только по индикаторам, без нейросети.</p>
+    <p class="note">Стрелка — сигнал по индикаторам.</p>
   </nav>
 
   <section class="panel chart" aria-label="График">
@@ -55,14 +55,17 @@
     <p class="note chart-help touch">Разведите два пальца в стороны, чтобы растянуть время, вверх и вниз — чтобы растянуть цену. Можно тянуть и сами шкалы: цены справа, времени снизу. Двойное касание сбрасывает вид.</p>
     <p class="note chart-help mouse">Тяните шкалу цены или времени, чтобы растянуть график. Колесо меняет масштаб, двойной щелчок сбрасывает вид.</p>
     <div class="open-pos">
+      <h2>Свои индикаторы</h2>
+      <div id="mine"></div>
+    </div>
+    <div class="open-pos">
       <div class="row-head">
         <h2>Открытые позиции</h2>
-        <span class="note" id="botState2"></span>
-        <button class="primary" id="botRun2" type="button">Запустить торговлю с ИИ</button>
       </div>
       <p class="balance num" id="cash"></p>
       <p class="custom" id="mineAway" role="status"></p>
       <div class="scroll"><table class="grid" id="positions"></table></div>
+      <p class="note" id="posMsg" role="status"></p>
       <div class="row-head history-head">
         <h2>История сделок</h2>
         <span class="note num" id="historySum"></span>
@@ -110,34 +113,24 @@
 
   <section class="panel wide bot" aria-labelledby="botTitle">
     <div class="row-head">
-      <h2 id="botTitle">ИИ-трейдер</h2>
+      <h2 id="botTitle">Бот</h2>
       <span class="note" id="botState" role="status">Остановлен</span>
     </div>
     <div class="bot-grid">
       <div class="bot-ctl">
-        <button class="primary" id="botRun" type="button">Запустить торговлю с ИИ</button>
-        <div id="botPlan" class="bot-plan" hidden>
-          <p><b>Стратегия из тестера</b></p>
-          <p id="botPlanName"></p>
-          <p class="note" id="botPlanText"></p>
-          <p class="note">ИИ торгует по её сигналам на закрытии свечи. <b>Страницу можно закрыть:</b> когда вы вернётесь, он проведёт пропущенные сделки по истории. Если остановить, позиция закроется.</p>
-          <button class="ghost" id="botPlanOff" type="button">Вернуть обычные настройки ИИ</button>
+        <div id="botNone" class="bot-set">
+          <p>Боту нужна ваша стратегия. Потренируйтесь на истории: если торговля вам подходит, сделайте из неё стратегию и отдайте боту.</p>
+          <a class="primary as-btn" href="history.html">Торговать на истории</a>
         </div>
-        <label>На одну сделку <select id="botSize"><option value="0.05">5 % счёта</option><option value="0.1">10 % счёта</option><option value="0.2">20 % счёта</option><option value="0.5">50 % счёта</option><option value="1">Весь счёт</option></select></label>
-        <div id="botPlain" class="bot-set">
-        <label>Таймфрейм <select id="botTf"><option value="5m">5 минут</option><option value="15m">15 минут</option><option value="1h">1 час</option><option value="4h">4 часа</option></select></label>
-        <label>Позиций сразу <select id="botMax"><option value="1">Одна</option><option value="2">До 2</option><option value="3">До 3</option><option value="5">До 5</option><option value="10">До 10</option></select></label>
-        <label>Тейк <select id="botStyle"><option value="short">Короткий</option><option value="medium">Средний</option><option value="long">Длинный</option><option value="run">Очень длинный</option><option value="tight">Близкий, стоп дальше</option></select></label>
-        <label>Вход <select id="botEntry"><option value="now">Сразу по рынку</option><option value="signal">По сильному сигналу</option><option value="limit">Лимитная заявка</option></select></label>
-        <label>Направление <select id="botDir"><option value="both">Лонг и шорт</option><option value="long">Только лонг</option><option value="short">Только шорт</option></select></label>
-        <label>Безубыток <select id="botBe"><option value="0">Выключен</option><option value="0.3">После 30 % пути к тейку</option><option value="0.5">После 50 % пути к тейку</option><option value="0.7">После 70 % пути к тейку</option></select></label>
-        <p class="note be-note">Когда сделка в плюсе и прошла эту часть пути, ИИ ставит стоп туда, где она закроется в ноль с учётом комиссий. Действует на новые сделки.</p>
-        <label class="check"><input type="checkbox" id="botRe"> <span>Торговать сразу после тейка или стопа</span></label>
+        <div id="botHave" class="bot-set" hidden>
+          <button class="primary" id="botRun" type="button">Запустить бота</button>
+          <label class="stack">Стратегия<select id="botPick"></select></label>
+          <p class="note" id="botText"></p>
+          <label>На одну сделку <select id="botSize"><option value="0.05">5 % счёта</option><option value="0.1">10 % счёта</option><option value="0.2">20 % счёта</option><option value="0.5">50 % счёта</option><option value="1">Весь счёт</option></select></label>
+          <p id="botAway" class="custom" role="status"></p>
+          <p class="note">Бот входит по сигналам стратегии на закрытии свечи, на вашем демо-балансе. <b>Страницу можно закрыть:</b> когда вы вернётесь, он проведёт пропущенные сделки по истории. Если остановить, позиция закроется.</p>
+          <div class="controls"><a class="ghost as-btn" href="history.html">Создать ещё одну</a><button class="ghost" id="botDrop" type="button">Удалить стратегию</button></div>
         </div>
-        <p id="botCustom" class="custom"></p>
-        <p id="botAway" class="custom" role="status"></p>
-        <p class="note">Свою стратегию можно проверить в <a href="tester.html">тестере</a> и отдать ИИ.</p>
-        <p class="note" id="botAbout">ИИ торгует на вашем демо-балансе и следит за 10 монетами: лонг зарабатывает на росте, шорт на падении. <b>Страницу можно закрыть.</b> Когда вы вернётесь, ИИ пройдёт пропущенное время по минутным котировкам и проведёт сделки, которые совершил бы без вас, до 90 дней. Чтобы он не торговал, остановите его: все позиции закроются.</p>
       </div>
       <div>
         <div class="figure num" id="botPnl">—</div>
@@ -146,54 +139,10 @@
       </div>
       <figure>
         <figcaption>PnL со старта, USDT</figcaption>
-        <canvas id="botChart" role="img" aria-label="PnL ИИ-трейдера по времени"></canvas>
+        <canvas id="botChart" role="img" aria-label="PnL бота по времени"></canvas>
       </figure>
-    </div>
-    <div class="find">
-      <div class="row-head">
-        <h3>Поиск лучшей стратегии</h3>
-        <label>Искать <select id="findBy"><option value="mine">По моим настройкам</option><option value="all">Среди всех вариантов</option></select></label>
-        <label>Цель <select id="findGoal"><option value="pnl">Лучший PnL</option><option value="win">Лучший винрейт</option></select></label>
-        <span class="note" id="findState" role="status"></span>
-        <button class="primary" id="findRun" type="button">Найти лучшую стратегию</button>
-      </div>
-      <p class="note" id="findPlan"></p>
-      <p class="note">Стратегии перебираются на одном отрезке истории, а лучшие проверяются на более свежем, который в выборе не участвовал. Верьте второму результату. Страницу не закрывайте.</p>
-      <p id="findVerdict"></p>
-      <div class="scroll"><table class="grid" id="findTable"></table></div>
     </div>
     <div class="scroll hist"><table class="grid" id="botHist"></table></div>
-    <p class="note">Проверка на истории торгует так же, как ИИ: с одного счёта, с вашим числом позиций и долей на сделку. «Купить и держать» вкладывает весь счёт.</p>
-    <details id="botViewBox"><summary>Что ИИ думает о каждой монете</summary><div class="scroll"><table class="grid" id="botView"></table></div></details>
-  </section>
-
-  <section class="panel wide" aria-labelledby="nnTitle">
-    <div class="row-head">
-      <h2 id="nnTitle">Нейросеть</h2>
-      <span class="note" id="nnState">Ждёт котировки</span>
-      <button class="ghost" id="retrain" type="button" disabled>Обучить заново</button>
-    </div>
-    <div class="nn">
-      <div>
-        <div class="figure num" id="acc">—</div>
-        <div class="figure-label">угаданных направлений на свечах, которых сеть не видела</div>
-        <p id="nnVerdict"></p>
-        <p class="note" id="nnInfo"></p>
-      </div>
-      <figure>
-        <figcaption>Ошибка по эпохам <span class="legend"><i class="key a"></i>обучение <i class="key b"></i>проверка</span></figcaption>
-        <canvas id="lossChart" role="img" aria-label="Ошибка нейросети по эпохам"></canvas>
-      </figure>
-      <figure>
-        <figcaption>1 USDT на тестовом отрезке <span class="legend"><i class="key a"></i>по сигналам <i class="key b"></i>купить и держать</span></figcaption>
-        <canvas id="eqChart" role="img" aria-label="Доходность сигналов и удержания монеты"></canvas>
-      </figure>
-    </div>
-    <dl class="stats" id="btStats"></dl>
-    <details>
-      <summary>Сделки по сигналам на тестовом отрезке</summary>
-      <div class="scroll"><table class="grid" id="btTrades"></table></div>
-    </details>
   </section>
 
 </main>
@@ -202,13 +151,14 @@
   <p>Котировки Binance. Все сделки здесь виртуальные, с комиссией 0,1 %. Сигналы считаются автоматически и не являются инвестиционной рекомендацией: прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/common.js?v=12"></script>
-<script src="js/core.js?v=12"></script>
-<script src="js/nn.js?v=12"></script>
-<script src="js/chart.js?v=12"></script>
-<script src="js/script.js?v=12"></script>
-<script src="js/search.js?v=12"></script>
-<script src="js/bot.js?v=12"></script>
-<script src="js/app.js?v=12"></script>
+<script src="js/common.js?v=13"></script>
+<script src="js/core.js?v=13"></script>
+<script src="js/chart.js?v=13"></script>
+<script src="js/script.js?v=13"></script>
+<script src="js/prompt.js?v=13"></script>
+<script src="js/strategy.js?v=13"></script>
+<script src="js/mine.js?v=13"></script>
+<script src="js/bot.js?v=13"></script>
+<script src="js/app.js?v=13"></script>
 </body>
 </html>

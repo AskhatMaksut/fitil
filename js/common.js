@@ -28,8 +28,9 @@
     throw err;
   }
   const candle = a => ({ t: a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: +a[5], tb: +a[9] });
-  async function klines(sym, tf, total, onPart) {
-    let parts = [], n = 0, end = '';
+  /* Последние total свечей, а если задан end — последние перед этим временем. */
+  async function klines(sym, tf, total, onPart, end = '') {
+    let parts = [], n = 0;
     while (n < total) {
       const lim = Math.min(1000, total - n);
       const part = await rest(`/api/v3/klines?symbol=${encodeURIComponent(sym)}USDT&interval=${tf}&limit=${lim}${end && '&endTime=' + end}`);
