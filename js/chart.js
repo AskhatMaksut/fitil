@@ -262,5 +262,5 @@
       });
     }
   }
-  window.Charts = { CandleChart, LineChart };
+  window.Charts = { CandleChart, LineChart, palette, ticks };
 })();

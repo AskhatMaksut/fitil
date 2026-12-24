@@ -5,24 +5,11 @@
   const COINS = { BTC: 'Bitcoin', ETH: 'Ethereum', BNB: 'BNB', SOL: 'Solana', XRP: 'XRP', DOGE: 'Dogecoin', ADA: 'Cardano', AVAX: 'Avalanche', LINK: 'Chainlink', TRX: 'Tron' };
   const INTERVALS = { '5m': '5 мин', '15m': '15 мин', '1h': '1 час', '4h': '4 часа', '1d': '1 день' };
   const MS = { '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
-  const REST = ['https://api.binance.com', 'https://data-api.binance.vision'];
   const WS = ['wss://stream.binance.com:9443', 'wss://data-stream.binance.vision'];
   const HISTORY = 5000, START_CASH = 10000;
   const $ = id => document.getElementById(id);
 
-  // ---------- хранилище и формат ----------
-  const store = {
-    get(k, d) { try { return JSON.parse(localStorage.getItem('fitil.' + k)) ?? d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem('fitil.' + k, JSON.stringify(v)); } catch { /* приватный режим */ } }
-  };
-  const digits = p => (p >= 1000 ? 2 : p >= 10 ? 2 : p >= 1 ? 3 : p >= 0.1 ? 4 : 5);
-  const num = (v, d) => v.toLocaleString('ru-RU', { minimumFractionDigits: d, maximumFractionDigits: d });
-  const fmtPrice = p => num(p, digits(Math.abs(p)));
-  const money = v => num(v, 2) + ' USDT';
-  const signed = (v, d = 2) => (Math.abs(v) < 0.5 / 10 ** d ? '' : v > 0 ? '+' : v < 0 ? '−' : '') + num(Math.abs(v), d);
-  const pct = (v, d = 2) => signed(v * 100, d) + ' %';
-  const cls = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
-  const when = t => new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const { store, num, fmtPrice, money, signed, pct, cls, when, rest, klines } = Common;
   const axisTime = t => new Date(t).toLocaleString('ru-RU', S.tf === '1d' ? { day: '2-digit', month: 'short', year: '2-digit' } : { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const ACTION = { buy: 'Покупать', sell: 'Продавать', wait: 'Ждать' };
 
@@ -35,29 +22,6 @@
   let acc = store.get('account', null) || { cash: START_CASH, positions: [], history: [] };
 
   // ---------- котировки ----------
-  async function rest(path) {
-    let err;
-    for (const host of REST) {
-      try {
-        const r = await fetch(host + path, { signal: AbortSignal.timeout(12000) });
-        if (r.ok) return await r.json();
-        err = new Error('Биржа ответила кодом ' + r.status);
-      } catch (e) { err = e; }
-    }
-    throw err;
-  }
-  const candle = a => ({ t: a[0], o: +a[1], h: +a[2], l: +a[3], c: +a[4], v: +a[5], tb: +a[9] });
-  async function klines(sym, tf, total) {
-    let out = [], end = '';
-    while (out.length < total) {
-      const lim = Math.min(1000, total - out.length);
-      const part = await rest(`/api/v3/klines?symbol=${sym}USDT&interval=${tf}&limit=${lim}${end && '&endTime=' + end}`);
-      out = part.map(candle).concat(out);
-      if (part.length < lim) break;
-      end = part[0][0] - 1;
-    }
-    return out;
-  }
   async function loadTickers() {
     const list = encodeURIComponent(JSON.stringify(Object.keys(COINS).map(c => c + 'USDT')));
     for (const t of await rest('/api/v3/ticker/24hr?symbols=' + list)) quote(t.symbol.slice(0, -4), +t.lastPrice, +t.openPrice);

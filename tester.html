@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://api.binance.com https://data-api.binance.vision; base-uri 'none'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Тестер стратегий: Фитиль</title>
+<meta name="description" content="Опишите стратегию словами или вставьте скрипт индикатора: проверка на истории Binance и показ сделок как видео.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=8">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 16 24" width="16" height="24" aria-hidden="true"><path d="M8 0v24" stroke="currentColor" stroke-width="2"/><path d="M2 6h12v12H2z" fill="currentColor"/></svg>
+    Фитиль
+  </a>
+  <h1 class="page-name">Тестер стратегий</h1>
+  <a class="ghost page-link" href="index.html">К торговле</a>
+  <button class="ghost" id="theme" type="button">Тема</button>
+</header>
+<p class="broken" id="noScripts">Скрипты не загрузились, поэтому страница сейчас не работает. Откройте её в обычном браузере (Chrome, Edge, Safari).</p>
+
+<main class="tester">
+  <section class="panel ask" aria-labelledby="askTitle">
+    <h2 id="askTitle">Что проверить</h2>
+    <div class="log" id="log" role="log" aria-label="Переписка с тестером"></div>
+    <form id="ask">
+      <label for="text">Опишите стратегию или вставьте скрипт индикатора (Pine Script)</label>
+      <textarea id="text" rows="4" placeholder="Покупай, когда RSI ниже 30, продавай, когда выше 70. Стоп 3 %"></textarea>
+      <button class="primary" id="go" type="submit">Проверить</button>
+    </form>
+    <div class="chips" id="chips" role="group" aria-label="Примеры"></div>
+  </section>
+
+  <section class="panel show" aria-labelledby="showTitle">
+    <h2 id="showTitle" class="show-title">Показ сделок</h2>
+    <div class="player" id="player">
+      <div class="screen">
+        <canvas id="film" role="img" aria-label="Показ сделок на графике"></canvas>
+        <div class="overlay" id="overlay">Здесь пойдёт показ сделок: где зашли, где вышли и сколько получилось.</div>
+      </div>
+      <canvas id="strip" aria-hidden="true"></canvas>
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Место в показе" disabled>
+      <div class="controls">
+        <button class="ghost" id="prev" type="button" disabled>Прошлая сделка</button>
+        <button class="primary" id="play" type="button" disabled>Смотреть</button>
+        <button class="ghost" id="next" type="button" disabled>Следующая сделка</button>
+        <span class="num note" id="clock"></span>
+        <label>Скорость <select id="speed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>
+        <label>Сделки <select id="which"><option value="all">все</option><option value="last">последние 10</option><option value="edge">5 лучших и 5 худших</option></select></label>
+        <button class="ghost" id="full" type="button">На весь экран</button>
+        <button class="ghost" id="save" type="button" disabled>Сохранить видео</button>
+      </div>
+    </div>
+    <p class="note" id="saveNote" role="status"></p>
+    <div id="result" hidden>
+      <dl class="stats" id="stats"></dl>
+      <p class="note" id="caution"></p>
+      <figure class="equity"><figcaption><span>Счёт по ходу проверки</span><span class="legend"><i class="key a"></i>стратегия <i class="key b"></i>просто держать</span></figcaption><canvas id="equity"></canvas></figure>
+      <h3>Все сделки</h3>
+      <div class="scroll history"><table class="grid" id="trades"></table></div>
+    </div>
+  </section>
+
+  <section class="panel wide setup" aria-labelledby="setTitle">
+    <h2 id="setTitle">Настройки и скрипт</h2>
+    <form id="set">
+      <div class="fields">
+        <label>Монета<input id="sym" list="coins" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12"><datalist id="coins"></datalist></label>
+        <label>Таймфрейм<select id="tf"></select></label>
+        <label>История<select id="span"></select></label>
+        <label>Направление<select id="dir"><option value="both">Лонг и шорт</option><option value="long">Только лонг</option><option value="short">Только шорт</option></select></label>
+        <label>На сделку, % счёта<input id="size" inputmode="decimal" autocomplete="off"></label>
+        <label>Стоп<input id="sl" autocomplete="off" placeholder="нет" aria-describedby="lvlHint"></label>
+        <label>Тейк<input id="tp" autocomplete="off" placeholder="нет" aria-describedby="lvlHint"></label>
+        <label>Трейлинг<input id="trail" autocomplete="off" placeholder="нет" aria-describedby="lvlHint"></label>
+      </div>
+      <p class="note" id="lvlHint">Стоп, тейк и трейлинг: «2» или «2 %» — процент от цены входа, «1,5 ATR» — в средних размахах свечи.</p>
+      <label class="check"><input type="checkbox" id="be"> <span>Переносить стоп в безубыток на половине пути до тейка</span></label>
+      <label for="code">Скрипт стратегии. Можно править: например, поменять длину индикатора</label>
+      <textarea id="code" class="code" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      <div class="controls"><button class="primary" id="rerun" type="submit">Проверить с этими настройками</button><span class="msg" id="setMsg" role="status"></span></div>
+    </form>
+    <details>
+      <summary>Что понимает тестер</summary>
+      <p class="note">Словами: RSI, EMA и SMA, MACD, Боллинджер, Supertrend, стохастик, CCI, MFI, ADX, VWAP, объём, максимум и минимум за N свечей, рост или падение на N %, поглощение, молот, несколько свечей подряд. Условия соединяются через «и» и «или». Можно назвать монету, таймфрейм, период, стоп, тейк, трейлинг, безубыток и долю счёта, а потом уточнять: «добавь стоп 2 %», «теперь на ETH, 15 минут», «добавь фильтр: цена выше EMA 200».</p>
+      <p class="note">Это разбор по правилам, а не языковая модель: свободный разговор он не поддержит. Поэтому перед результатом тестер пишет, как понял запрос.</p>
+      <p class="note">Скрипты: основная часть Pine Script 4–5 — функции ta.* и math.*, var, if, for, while, switch, свои функции, strategy.entry, close и exit, plotshape. Если в скрипте только линии, тестер сам берёт правило входа и пишет какое. Не поддерживаются другие таймфреймы (security), массивы, доборы и частичные выходы.</p>
+    </details>
+  </section>
+</main>
+
+<footer>
+  <p>Котировки Binance. Сделки виртуальные: сигнал на закрытии свечи, сделка по открытию следующей, комиссия 0,1 % за вход и за выход, без плеча. Если свеча задела и стоп, и тейк, считается стоп. Прошлые результаты не обещают будущих.</p>
+</footer>
+
+<script src="js/common.js?v=8"></script>
+<script src="js/core.js?v=8"></script>
+<script src="js/chart.js?v=8"></script>
+<script src="js/script.js?v=8"></script>
+<script src="js/prompt.js?v=8"></script>
+<script src="js/replay.js?v=8"></script>
+<script src="js/tester.js?v=8"></script>
+</body>
+</html>
