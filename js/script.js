@@ -654,7 +654,7 @@
   const newFrame = () => ({ v: [], h: [], st: {} });
 
   /* Прогоняет скрипт по всем свечам. broker, если есть, исполняет заявки. */
-  function run(prog, k, { broker = null, tf = '', name = '' } = {}) {
+  function run(prog, k, { broker = null, tf = '', name = '', open = false } = {}) {
     let dec = 0; for (const c of k.slice(-300)) { const s = String(c.c), d = s.includes('e-') ? 8 : (s.split('.')[1] || '').length; if (d > dec) dec = d; }
     const boolVars = [...prog.globals].filter(([n]) => kindOf(n)).map(([n, slot]) => ({ name: n, slot, kind: kindOf(n), at: [], bool: true }));
     const prev = R, t0 = Date.now();
@@ -664,6 +664,7 @@
       for (let i = 0; i < k.length; i++) {
         R.i = i;
         if (broker) broker.step(i);
+        if (open && i === k.length - 1) break; // последняя свеча ещё не закрыта: на ней только исполняются заявки
         prog.main(R.g);
         for (const [fn, f] of R.frames) for (const s of fn.hist) (f.h[s] || (f.h[s] = []))[i] = f.v[s];
         for (const b of boolVars) { const v = R.g.v[b.slot]; if (v === true) b.at.push(i); else if (v !== false && !isNa(v)) b.bool = false; }
@@ -675,21 +676,27 @@
 
   // ---------- торговля ----------
   /* Сигнал на закрытии свечи, сделка по открытию следующей. Одна позиция за раз, без плеча.
-     o: sl, tp, trail — { v, u: 'pct' | 'atr' } или null; be — перенос в безубыток на половине пути до тейка; dir; size; from — с какой свечи торговать, предыдущие только для разгона индикаторов. */
+     o: sl, tp, trail — { v, u: 'pct' | 'atr' } или null; be — перенос в безубыток на половине пути до тейка; dir; size; from — с какой свечи торговать, предыдущие только для разгона индикаторов.
+     live — настоящая торговля: { recs, done, start }. recs — уже совершённые сделки, их история не переписывает; done — последняя обработанная свеча;
+     новые сделки возможны только после start и не раньше done. */
   function Broker(k, o) {
     const atr = Core.atr(k), eq = new Float64Array(k.length), trades = [], pending = new Map();
     let cash = START, pos = null, closing = [], exits = new Map();
+    const live = o.live, recs = new Map(); if (live) for (const r of live.recs) recs.set(r.t + r.side, r);
+    const closedAt = t => !!(live && pos && pos.rec && pos.rec.out === t), later = t => !!(live && pos && (t < live.done && !closedAt(t) || pos.rec && pos.rec.out > t));
     const dist = (x, price, i) => (!x ? 0 : x.u === 'atr' ? x.v * atr[i] : price * x.v / 100);
     const finish = (i, price, why, end) => {
+      const rec = pos.rec; if (closedAt(k[i].t)) { price = rec.exit; why = rec.why; }
       const back = Core.worth(pos, price); cash += back;
-      trades.push({ side: pos.side, in: pos.in, out: end ? null : i, tIn: k[pos.in].t, tOut: end ? null : k[i].t, entry: pos.entry, exit: price, why, got: back - pos.cost, pnl: back / pos.cost - 1, levels: pos.levels, inside: pos.inside, atOpen: why === 'Сигнал' });
+      trades.push({ rec, id: pos.id, side: pos.side, in: pos.in, out: end ? null : i, tIn: k[pos.in].t, tOut: end ? null : k[i].t, entry: pos.entry, exit: price, why, got: back - pos.cost, pnl: back / pos.cost - 1, levels: pos.levels, inside: pos.inside, atOpen: why === 'Сигнал' });
       pos = null; exits.clear();
     };
     const enter = (i, price, q, inside) => {
+      const rec = live && recs.get(k[i].t + q.side); if (rec) { if (rec.skip) return; price = rec.entry; } else if (live && (k[i].t < live.done || k[i].t <= live.start)) return;
       const cost = Math.min(cash, (cash) * o.size); if (!(cost > 0)) return;
       const long = q.side === 'long', d = long ? 1 : -1, a = i ? i - 1 : 0, s = dist(o.sl, price, a), t = dist(o.tp, price, a);
       cash -= cost;
-      pos = { side: q.side, id: q.id, in: i, entry: price, cost, qty: cost * (1 - FEE) / price, base: s > 0 ? Math.max(price - d * s, 0) || null : null, goal: t > 0 ? Math.max(price + d * t, 0) || null : null, best: price, gap: dist(o.trail, price, a), be: true, inside, levels: [] };
+      pos = { rec: rec || null, side: q.side, id: q.id, in: i, entry: price, cost, qty: cost * (1 - FEE) / price, base: s > 0 ? Math.max(price - d * s, 0) || null : null, goal: t > 0 ? Math.max(price + d * t, 0) || null : null, best: price, gap: dist(o.trail, price, a), be: true, inside, levels: [] };
       if (o.be && pos.goal) pos.mv = Core.breakEven(price, pos.goal, 0.5, q.side);
     };
     const wantSide = s => o.dir === 'both' || o.dir === s;
@@ -703,7 +710,8 @@
       signal(s) { if (s === 'buy') self.entry('L', 'long'); else self.entry('S', 'short'); },
       step(i) {
         const c = k[i];
-        for (const id of closing) if (pos && (id === undefined || id === pos.id)) finish(i, c.o, 'Сигнал');
+        if (closedAt(c.t) && pos.rec.atOpen) finish(i, c.o, 'Сигнал');
+        for (const id of closing) if (pos && !later(c.t) && (id === undefined || id === pos.id)) finish(i, c.o, 'Сигнал');
         closing = [];
         let inside = false;
         for (const [id, q] of [...pending]) {
@@ -711,13 +719,15 @@
           if (pos && pos.side === q.side) { pending.delete(id); continue; }
           if (q.stop != null) { if (long ? c.h < q.stop : c.l > q.stop) continue; price = long ? Math.max(c.o, q.stop) : Math.min(c.o, q.stop); mid = price !== c.o; }
           else if (q.limit != null) { if (long ? c.l > q.limit : c.h < q.limit) continue; price = long ? Math.min(c.o, q.limit) : Math.max(c.o, q.limit); mid = price !== c.o; }
-          pending.delete(id);
+          pending.delete(id); if (later(c.t)) continue;
           if (pos) { const keep = new Map(exits); finish(i, price, 'Сигнал'); if (mid) trades[trades.length - 1].atOpen = false; exits = keep; }
           if (wantSide(q.side) && i >= o.from) { enter(i, price, q, mid); inside = mid; }
         }
+        // сделка была, а пересчёт её не нашёл (история сдвинулась): верим записи
+        if (live && !pos) for (const s of ['long', 'short']) { const r = recs.get(c.t + s); if (r && !r.skip && !pos && !trades.some(x => x.rec === r)) { enter(i, r.entry, { side: s, id: r.id }, r.inside); inside = !!r.inside; } }
         if (pos) {
           const long = pos.side === 'long', d = long ? 1 : -1, tight = (a, b) => (a == null ? b : b == null ? a : long ? Math.max(a, b) : Math.min(a, b)), near = (a, b) => (a == null ? b : b == null ? a : long ? Math.min(a, b) : Math.max(a, b));
-          let sl = pos.base, tp = pos.goal, name = null;
+          let sl = pos.base, tp = pos.goal, name = null; const held = later(c.t);
           for (const x of exits.values()) {
             if (x.from_entry !== undefined && x.from_entry !== '' && x.from_entry !== pos.id) continue;
             for (const v of [x.stop, ok(x.loss) ? pos.entry - d * x.loss * tickOf(k) : null]) if (ok(v)) { if (tight(sl, v) === v && v !== sl) name = 'Стоп'; sl = tight(sl, v); }
@@ -728,8 +738,9 @@
           const was = pos.levels[pos.levels.length - 1];
           if (!was || was.sl !== sl || was.tp !== tp) pos.levels.push({ i, sl, tp });
           const had = pos.mv, hit = Core.touch(pos, c, inside);
-          if (had && !pos.mv) pos.base = had.to;
-          if (hit) finish(i, hit.price, hit.why === 'Стоп' && name ? name : hit.why);
+          if (had && !pos.mv) pos.base = had.to; pos.name = name;
+          if (closedAt(c.t)) finish(i, c.c, 'Сигнал');
+          else if (hit && !held) finish(i, hit.price, hit.why === 'Стоп' && name ? name : hit.why);
           else pos.best = long ? Math.max(pos.best, c.h) : Math.min(pos.best, c.l);
         }
         eq[i] = cash + (pos ? Core.worth(pos, c.c) : 0);
@@ -742,20 +753,25 @@
   function tickOf(k) { if (tickFor !== k) { tickFor = k; tickVal = R.tick; } return tickVal; }
 
   /* Правило по линиям индикатора, если готовых сигналов в скрипте нет. */
-  function guess(k, r, overlay) {
-    const lines = r.plots.filter(p => p.v.some(ok)), buy = [], sell = [], cross = (a, b) => { for (let i = 1; i < k.length; i++) { const x = a(i), y = b(i), p = a(i - 1), q = b(i - 1); if (x > y && p <= q) buy.push(i); else if (x < y && p >= q) sell.push(i); } };
+  function guess(k, r, overlay, rule) {
+    const lines = r.plots.filter(p => p.v.some(ok)), buy = [], sell = [], zone = (v, lo, hi) => { for (let i = 1; i < k.length; i++) { if (v[i] > lo && v[i - 1] <= lo) buy.push(i); if (v[i] < hi && v[i - 1] >= hi) sell.push(i); } }, cross = (a, b) => { for (let i = 1; i < k.length; i++) { const x = a(i), y = b(i), p = a(i - 1), q = b(i - 1); if (x > y && p <= q) buy.push(i); else if (x < y && p >= q) sell.push(i); } };
+    if (rule) {
+      const v = r.plots.map(p => p.v), a = v[rule.a] || [], b = v[rule.b] || [];
+      if (rule.kind === 'zone') zone(a, rule.lo, rule.hi); else cross(rule.kind === 'price' ? i => k[i].c : i => a[i], rule.kind === 'price' ? i => a[i] : rule.kind === 'zero' ? () => 0 : i => b[i]);
+      return { buy, sell, text: '', rule };
+    }
     if (!lines.length) return null;
     const price = lines.filter(p => overlay !== false && onPrice(p, k)), nm = p => `«${p.title || 'линия'}»`;
-    let text;
-    if (price.length >= 2) { cross(i => price[0].v[i], i => price[1].v[i]); text = `вход, когда линия ${nm(price[0])} пересекает ${nm(price[1])} вверх, выход — вниз`; }
-    else if (price.length === 1) { cross(i => k[i].c, i => price[0].v[i]); text = `вход, когда цена пересекает линию ${nm(price[0])} вверх, выход — вниз`; }
+    let text; const at = p => r.plots.indexOf(p);
+    if (price.length >= 2) { rule = { kind: 'two', a: at(price[0]), b: at(price[1]) }; cross(i => price[0].v[i], i => price[1].v[i]); text = `вход, когда линия ${nm(price[0])} пересекает ${nm(price[1])} вверх, выход — вниз`; }
+    else if (price.length === 1) { rule = { kind: 'price', a: at(price[0]) }; cross(i => k[i].c, i => price[0].v[i]); text = `вход, когда цена пересекает линию ${nm(price[0])} вверх, выход — вниз`; }
     else {
       const p = lines[0], hi = r.lines.length > 1 ? Math.max(...r.lines) : null, lo = r.lines.length > 1 ? Math.min(...r.lines) : null;
-      if (hi > lo) { for (let i = 1; i < k.length; i++) { if (p.v[i] > lo && p.v[i - 1] <= lo) buy.push(i); if (p.v[i] < hi && p.v[i - 1] >= hi) sell.push(i); } text = `вход, когда ${nm(p)} выходит вверх из зоны ниже ${lo}, выход — когда спускается из зоны выше ${hi}`; }
-      else if (lines.length >= 2) { cross(i => p.v[i], i => lines[1].v[i]); text = `вход, когда ${nm(p)} пересекает ${nm(lines[1])} вверх, выход — вниз`; }
-      else { cross(i => p.v[i], () => 0); text = `вход, когда ${nm(p)} пересекает ноль вверх, выход — вниз`; }
+      if (hi > lo) { rule = { kind: 'zone', a: at(p), lo, hi }; zone(p.v, lo, hi); text = `вход, когда ${nm(p)} выходит вверх из зоны ниже ${lo}, выход — когда спускается из зоны выше ${hi}`; }
+      else if (lines.length >= 2) { rule = { kind: 'two', a: at(p), b: at(lines[1]) }; cross(i => p.v[i], i => lines[1].v[i]); text = `вход, когда ${nm(p)} пересекает ${nm(lines[1])} вверх, выход — вниз`; }
+      else { rule = { kind: 'zero', a: at(p) }; cross(i => p.v[i], () => 0); text = `вход, когда ${nm(p)} пересекает ноль вверх, выход — вниз`; }
     }
-    return { buy, sell, text };
+    return { buy, sell, text, rule };
   }
   /* Линия нарисована по шкале цены? RSI рядом с ценой 60 спутать нельзя: у цены и линии должны совпадать и размах, и ход. */
   function onPrice(p, k) {
@@ -770,16 +786,16 @@
   /* Полная проверка: сделки, счёт, линии для показа и пояснение, откуда взялись сигналы. */
   function test(prog, k, o = {}) {
     const opt = { dir: 'both', size: 1, sl: null, tp: null, trail: null, be: false, from: 0, ...o }, broker = Broker(k, opt), warns = new Set(prog.warns);
-    let r, from = 'strategy', text = '';
+    let r, from = 'strategy', text = '', src = { from };
     const trades = [...prog.info.calls].some(c => c === 'strategy.entry' || c === 'strategy.order');
     if (trades) { r = run(prog, k, { ...o, broker }); }
     else {
       r = run(prog, k, o);
       const pick = list => { const buy = list.filter(m => m.kind === 'buy' && m.at.length), sell = list.filter(m => m.kind === 'sell' && m.at.length); return buy.length || sell.length ? { buy: buy.flatMap(m => m.at), sell: sell.flatMap(m => m.at), names: [...buy, ...sell] } : null; };
       let s = pick(r.marks);
-      if (s) { from = 'marks'; text = 'сигналы — метки покупки и продажи самого индикатора'; }
-      else if ((s = pick(r.vars)) && s.buy.length && s.sell.length) { from = 'vars'; text = `сигналы — переменные ${s.names.map(v => '«' + v.name + '»').join(', ')}`; }
-      else if ((s = guess(k, r, prog.info.overlay))) { from = 'lines'; text = `готовых сигналов в скрипте нет, поэтому взято правило: ${s.text}`; }
+      if (s) { from = 'marks'; src = { from }; text = 'сигналы — метки покупки и продажи самого индикатора'; }
+      else if ((s = pick(r.vars)) && s.buy.length && s.sell.length) { from = 'vars'; src = { from, names: s.names.map(v => v.name) }; text = `сигналы — переменные ${s.names.map(v => '«' + v.name + '»').join(', ')}`; }
+      else if ((s = guess(k, r, prog.info.overlay))) { from = 'lines'; src = { from, rule: s.rule }; text = `готовых сигналов в скрипте нет, поэтому взято правило: ${s.text}`; }
       else fail('В скрипте нет ни сигналов, ни линий: торговать не по чему. Добавьте plot(…), plotshape(…) или strategy.entry(…).');
       const buy = new Set(s.buy), sell = new Set(s.sell);
       R = { k, i: 0, tick: 0 };
@@ -787,8 +803,29 @@
     }
     broker.end();
     const plots = r.plots.filter(p => p.v.some(ok)).map(p => ({ title: p.title, v: p.v, price: prog.info.overlay !== false && onPrice(p, k) }));
-    return { trades: broker.trades, eq: broker.eq, plots, lines: r.lines, from, text, warns: [...warns], stats: stats(k, broker.trades, broker.eq, opt.from) };
+    return { trades: broker.trades, eq: broker.eq, plots, lines: r.lines, from, src, text, warns: [...warns], stats: stats(k, broker.trades, broker.eq, opt.from) };
   }
+  /* Торговля в реальном времени тем же исполнителем, что и проверка. Последняя свеча k ещё не закрыта.
+     o.src — откуда брать сигналы, как решила проверка; recs, done, start — см. Broker.
+     Возвращает сделки, открытую позицию с её уровнями и ждущие заявки. */
+  function live(prog, k, o) {
+    const n = k.length - 1, opt = { dir: 'both', size: 1, sl: null, tp: null, trail: null, be: false, ...o, from: 0, live: { recs: o.recs || [], done: o.done, start: o.start } }, broker = Broker(k, opt), src = o.src || { from: 'strategy' };
+    if (src.from === 'strategy') run(prog, k, { tf: o.tf, name: o.name, broker, open: true });
+    else {
+      const past = k.slice(0, n), r = run(prog, past, { tf: o.tf, name: o.name }), take = (list, kind) => new Set(list.filter(m => m.kind === kind).flatMap(m => m.at));
+      const g = src.from === 'lines' ? guess(past, r, prog.info.overlay, src.rule) : null, list = src.from === 'vars' ? r.vars.filter(v => src.names.includes(v.name)) : r.marks;
+      const buy = g ? new Set(g.buy) : take(list, 'buy'), sell = g ? new Set(g.sell) : take(list, 'sell');
+      R = { k, i: 0, tick: 0 };
+      try { for (let i = 0; i <= n; i++) { R.i = i; broker.step(i); if (i < n && buy.has(i) !== sell.has(i)) broker.signal(buy.has(i) ? 'buy' : 'sell'); } } finally { R = null; }
+    }
+    const p = broker.pos;
+    return {
+      trades: broker.trades.map(t => ({ rec: t.rec, id: t.id, side: t.side, t: t.tIn, entry: t.entry, inside: !!t.inside, out: t.tOut, exit: t.exit, why: t.why, atOpen: t.atOpen, ...lastLevels(t.levels) })),
+      pos: p && { rec: p.rec, id: p.id, side: p.side, t: k[p.in].t, entry: p.entry, inside: !!p.inside, sl: p.sl ?? null, tp: p.tp ?? null, mv: p.mv || null, moved: !!p.moved, name: p.name || null },
+      orders: [...broker.pending.values()].filter(q => (q.limit != null || q.stop != null) && (opt.dir === 'both' || opt.dir === q.side)).map(q => ({ side: q.side, limit: q.limit, stop: q.stop }))
+    };
+  }
+  const lastLevels = l => { const x = l[l.length - 1] || {}; return { sl: x.sl ?? null, tp: x.tp ?? null }; };
   function stats(k, trades, eq, from) {
     let peak = START, dd = 0; for (const v of eq) { peak = Math.max(peak, v); dd = Math.max(dd, 1 - v / peak); }
     const done = trades.filter(t => t.out != null), sum = f => done.reduce((s, t) => s + (f(t.got) ? Math.abs(t.got) : 0), 0), gain = sum(x => x > 0), loss = sum(x => x < 0);
@@ -798,6 +835,6 @@
 
   /* Что умеет язык: этот список получает языковая модель. */
   const words = () => ({ functions: [...Object.keys(B).filter(n => n !== 'timeframe.change'), ...Object.keys(SPECIAL)], values: [...Object.keys(ser), ...Object.keys(V), 'ta.vwap', 'ta.obv', 'ta.accdist'].filter(n => !['n', 'tr', 'period', 'tickerid'].includes(n)) });
-  const api = { words, compile, run, test, ScriptError, START };
+  const api = { words, compile, run, test, live, ScriptError, START };
   if (typeof module !== 'undefined') module.exports = api; else root.Script = api;
 })(typeof window === 'undefined' ? {} : window);

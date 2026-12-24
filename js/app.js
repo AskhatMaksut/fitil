@@ -26,6 +26,9 @@
     const list = encodeURIComponent(JSON.stringify(Object.keys(COINS).map(c => c + 'USDT')));
     for (const t of await rest('/api/v3/ticker/24hr?symbols=' + list)) quote(t.symbol.slice(0, -4), +t.lastPrice, +t.openPrice);
   }
+  let extra = null; // монета стратегии из тестера, если её нет в общем списке
+  function watch(sym) { if (COINS[sym] || extra === sym) return; extra = sym; if (ws) connect(); loadExtra(); }
+  async function loadExtra() { if (extra) try { const t = await rest(`/api/v3/ticker/24hr?symbol=${encodeURIComponent(extra)}USDT`); quote(extra, +t.lastPrice, +t.openPrice); } catch { /* общий список цен от неё не зависит */ } }
   function quote(sym, price, open) {
     quotes[sym] = { price, open: open || (quotes[sym] && quotes[sym].open) || price };
     alive(); checkStops(sym, price); Bot.onQuote(sym, price); dirty = true;
@@ -35,7 +38,7 @@
   function connect() {
     clearTimeout(retry);
     if (ws) { ws.onclose = null; ws.close(); }
-    const streams = Object.keys(COINS).map(c => c.toLowerCase() + 'usdt@miniTicker').concat(`${S.sym.toLowerCase()}usdt@kline_${S.tf}`);
+    const streams = Object.keys(COINS).concat(extra || []).map(c => c.toLowerCase() + 'usdt@miniTicker').concat(`${S.sym.toLowerCase()}usdt@kline_${S.tf}`);
     const sock = ws = new WebSocket(`${WS[wsHost]}/stream?streams=${streams.join('/')}`);
     let opened = false;
     const failTimer = setTimeout(() => { if (!opened) sock.close(); }, 10000);
@@ -60,7 +63,7 @@
     if (Date.now() - lastMsg < 15000) return;
     const run = S.run;
     try {
-      await loadTickers();
+      await loadTickers(); loadExtra();
       if (S.k.length) { const part = await klines(S.sym, S.tf, 3); if (run === S.run) part.forEach(onCandle); }
       link('', 'Цены обновляются раз в 10 секунд');
     } catch { link('off', 'Нет связи с биржей'); }
@@ -352,7 +355,7 @@
       bt.trades.slice().reverse().map(t => [when(k[t.in].t), fmtPrice(t.entry), t.out == null ? 'открыта' : when(k[t.out].t), t.exit == null ? '—' : fmtPrice(t.exit), colored(t.pnl, pct(t.pnl))]),
       'На тестовом отрезке сигналов на покупку не было.');
   }
-  const goButton = (p, tf) => `<button class="link-btn" type="button" data-go="${p.sym}" data-tf="${tf || S.tf}" title="Показать на графике">${p.sym}</button>`;
+  const goButton = (p, tf) => !COINS[p.sym] ? p.sym : `<button class="link-btn" type="button" data-go="${p.sym}" data-tf="${INTERVALS[tf] ? tf : S.tf}" title="Показать на графике">${p.sym}</button>`;
   const sideText = p => (p.side === 'short' ? '<span class="down">▼ Шорт</span>' : '<span class="up">▲ Лонг</span>');
   let shownHistory = null;
   function renderAccount() {
@@ -380,7 +383,7 @@
       shownPos = key;
       table($('positions'), ['Монета', 'Сторона', 'Кто', 'Вложено', 'Вход', 'Сейчас', 'Стоп', 'Тейк', 'PnL', ''],
         list.map(({ p, key: id, bot }) => [
-          goButton(p, bot ? Bot.timeframe() : p.tf),
+          goButton(p, p.tf || (bot ? Bot.timeframe() : S.tf)),
           sideText(p), bot ? 'ИИ' : 'Вы', num(p.cost, 2), fmtPrice(p.entry),
           `<span data-now="${id}"></span>`, (p.sl ? fmtPrice(p.sl) : '—') + (p.mv ? `<br><small class="note">станет ${fmtPrice(p.mv.to)} при ${fmtPrice(p.mv.at)}</small>` : p.moved ? '<br><small class="note">перенесён</small>' : ''), p.tp ? fmtPrice(p.tp) : '—', `<span data-pnl="${id}"></span>`,
           `<button class="ghost" type="button" ${bot ? `data-bot="${p.sym}"` : `data-close="${p.id}"`}>Закрыть</button>`]),
@@ -480,7 +483,7 @@
     if (e.key === 'fitil.bot') Bot.sync();
   });
   const wallet = { cash: () => acc.cash, equity, add: d => { acc.cash = Math.max(0, acc.cash + d); persist(); } };
-  Bot.init({ wallet, coins: Object.keys(COINS), klines, quotes, store, table, num, fmtPrice, money, signed, pct, cls, colored, when, MS, ACTION, touch: () => { dirty = true; } });
+  Bot.init({ wallet, coins: Object.keys(COINS), klines, quotes, store, table, num, fmtPrice, money, signed, pct, cls, colored, when, MS, ACTION, watch, touch: () => { dirty = true; } });
   const setTheme = t => { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Светлая тема' : 'Тёмная тема'; chart.draw(); Bot.redraw(); lossChart.draw(); eqChart.draw(); };
   setTheme(store.get('theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
   $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; store.set('theme', t); setTheme(t); };

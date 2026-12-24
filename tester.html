@@ -6,9 +6,9 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Тестер стратегий: Фитиль</title>
-<meta name="description" content="Опишите стратегию словами или вставьте скрипт индикатора: проверка на истории Binance и показ сделок как видео.">
+<meta name="description" content="Опишите стратегию словами или вставьте скрипт индикатора: проверка на истории Binance, винрейт, PnL и торговля с ИИ.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <header class="top">
@@ -52,36 +52,22 @@
   </section>
 
   <section class="panel show" aria-labelledby="showTitle">
-    <h2 id="showTitle" class="show-title">Показ сделок</h2>
-    <div class="player" id="player">
-      <div class="screen">
-        <canvas id="film" role="img" aria-label="Показ сделок на графике"></canvas>
-        <div class="overlay" id="overlay">Здесь пойдёт показ сделок: где зашли, где вышли и сколько получилось.</div>
-      </div>
-      <p id="sub" aria-live="off"></p>
-      <canvas id="strip" aria-hidden="true"></canvas>
-      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Место в показе" disabled>
-      <div class="controls">
-        <button class="ghost" id="prev" type="button" disabled>Прошлая сделка</button>
-        <button class="primary" id="play" type="button" disabled>Смотреть</button>
-        <button class="ghost" id="next" type="button" disabled>Следующая сделка</button>
-        <span class="num note" id="clock"></span>
-        <label>Скорость <select id="speed"><option value="0.5">0,5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option></select></label>
-        <label>Сделки <select id="which"><option value="all">все</option><option value="last">последние 10</option><option value="edge">5 лучших и 5 худших</option></select></label>
-        <label>Пояснения <select id="talk"><option value="voice">голос и текст</option><option value="text">только текст</option><option value="off">выключены</option></select></label>
-        <label id="voiceBox" hidden>Голос <select id="voice"></select></label>
-        <button class="ghost" id="full" type="button">На весь экран</button>
-        <button class="ghost" id="save" type="button" disabled>Сохранить видео</button>
-      </div>
-    </div>
-    <p class="note" id="voiceNote"></p>
-    <p class="note" id="saveNote" role="status"></p>
+    <h2 id="showTitle" class="show-title">Результат</h2>
+    <p class="wait-box" id="overlay" role="status">Здесь появятся винрейт и PnL вашей стратегии.</p>
     <div id="result" hidden>
+      <p class="note" id="what"></p>
+      <div class="big">
+        <div><div class="figure-label">Winrate</div><div class="figure num" id="win"></div><p class="note" id="winNote"></p></div>
+        <div><div class="figure-label">PnL</div><div class="figure num" id="pnl"></div><p class="note" id="pnlNote"></p></div>
+      </div>
       <dl class="stats" id="stats"></dl>
       <p class="note" id="caution"></p>
-      <figure class="equity"><figcaption><span>Счёт по ходу проверки</span><span class="legend"><i class="key a"></i>стратегия <i class="key b"></i>просто держать</span></figcaption><canvas id="equity"></canvas></figure>
-      <h3>Все сделки</h3>
-      <div class="scroll history"><table class="grid" id="trades"></table></div>
+      <div class="use"><button class="primary" id="use" type="button">Торговать с ИИ по этой стратегии</button><p class="note" id="useNote"></p></div>
+      <details>
+        <summary>График счёта и список сделок</summary>
+        <figure class="equity"><figcaption><span>Счёт по ходу проверки</span><span class="legend"><i class="key a"></i>стратегия <i class="key b"></i>просто держать</span></figcaption><canvas id="equity"></canvas></figure>
+        <div class="scroll history"><table class="grid" id="trades"></table></div>
+      </details>
     </div>
   </section>
 
@@ -117,14 +103,12 @@
   <p>Котировки Binance. Сделки виртуальные: сигнал на закрытии свечи, сделка по открытию следующей, комиссия 0,1 % за вход и за выход, без плеча. Если свеча задела и стоп, и тейк, считается стоп. Прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/common.js?v=11"></script>
-<script src="js/core.js?v=11"></script>
-<script src="js/chart.js?v=11"></script>
-<script src="js/script.js?v=11"></script>
-<script src="js/prompt.js?v=11"></script>
-<script src="js/ai.js?v=11"></script>
-<script src="js/voice.js?v=11"></script>
-<script src="js/replay.js?v=11"></script>
-<script src="js/tester.js?v=11"></script>
+<script src="js/common.js?v=12"></script>
+<script src="js/core.js?v=12"></script>
+<script src="js/chart.js?v=12"></script>
+<script src="js/script.js?v=12"></script>
+<script src="js/prompt.js?v=12"></script>
+<script src="js/ai.js?v=12"></script>
+<script src="js/tester.js?v=12"></script>
 </body>
 </html>

@@ -284,6 +284,6 @@
     return at < 0 || !strong ? { words: text, code: '' } : { words: lines.slice(0, at).join('\n').replace(/```\w*/g, '').trim(), code: lines.slice(at).join('\n').replace(/```[\s\S]*$/, '') };
   }
 
-  const api = { read, complete, script, describe, phrase: sayAll, splitCode, COINS: COINS.map(c => c[0]) };
+  const api = { read, complete, script, describe, splitCode, COINS: COINS.map(c => c[0]) };
   if (typeof module !== 'undefined') module.exports = api; else root.Prompt = api;
 })(typeof window === 'undefined' ? {} : window);

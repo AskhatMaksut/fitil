@@ -8,7 +8,7 @@
 <title>Фитиль: криптосигналы и демо-торговля</title>
 <meta name="description" content="Живые котировки криптовалют, сигналы по индикаторам и нейросети, демо-счёт на виртуальные деньги.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <header class="top">
@@ -116,8 +116,16 @@
     <div class="bot-grid">
       <div class="bot-ctl">
         <button class="primary" id="botRun" type="button">Запустить торговлю с ИИ</button>
-        <label>Таймфрейм <select id="botTf"><option value="5m">5 минут</option><option value="15m">15 минут</option><option value="1h">1 час</option><option value="4h">4 часа</option></select></label>
+        <div id="botPlan" class="bot-plan" hidden>
+          <p><b>Стратегия из тестера</b></p>
+          <p id="botPlanName"></p>
+          <p class="note" id="botPlanText"></p>
+          <p class="note">ИИ торгует по её сигналам на закрытии свечи. <b>Страницу можно закрыть:</b> когда вы вернётесь, он проведёт пропущенные сделки по истории. Если остановить, позиция закроется.</p>
+          <button class="ghost" id="botPlanOff" type="button">Вернуть обычные настройки ИИ</button>
+        </div>
         <label>На одну сделку <select id="botSize"><option value="0.05">5 % счёта</option><option value="0.1">10 % счёта</option><option value="0.2">20 % счёта</option><option value="0.5">50 % счёта</option><option value="1">Весь счёт</option></select></label>
+        <div id="botPlain" class="bot-set">
+        <label>Таймфрейм <select id="botTf"><option value="5m">5 минут</option><option value="15m">15 минут</option><option value="1h">1 час</option><option value="4h">4 часа</option></select></label>
         <label>Позиций сразу <select id="botMax"><option value="1">Одна</option><option value="2">До 2</option><option value="3">До 3</option><option value="5">До 5</option><option value="10">До 10</option></select></label>
         <label>Тейк <select id="botStyle"><option value="short">Короткий</option><option value="medium">Средний</option><option value="long">Длинный</option><option value="run">Очень длинный</option><option value="tight">Близкий, стоп дальше</option></select></label>
         <label>Вход <select id="botEntry"><option value="now">Сразу по рынку</option><option value="signal">По сильному сигналу</option><option value="limit">Лимитная заявка</option></select></label>
@@ -125,9 +133,11 @@
         <label>Безубыток <select id="botBe"><option value="0">Выключен</option><option value="0.3">После 30 % пути к тейку</option><option value="0.5">После 50 % пути к тейку</option><option value="0.7">После 70 % пути к тейку</option></select></label>
         <p class="note be-note">Когда сделка в плюсе и прошла эту часть пути, ИИ ставит стоп туда, где она закроется в ноль с учётом комиссий. Действует на новые сделки.</p>
         <label class="check"><input type="checkbox" id="botRe"> <span>Торговать сразу после тейка или стопа</span></label>
+        </div>
         <p id="botCustom" class="custom"></p>
         <p id="botAway" class="custom" role="status"></p>
-        <p class="note">ИИ торгует на вашем демо-балансе и следит за 10 монетами: лонг зарабатывает на росте, шорт на падении. <b>Страницу можно закрыть.</b> Когда вы вернётесь, ИИ пройдёт пропущенное время по минутным котировкам и проведёт сделки, которые совершил бы без вас, до 90 дней. Чтобы он не торговал, остановите его: все позиции закроются.</p>
+        <p class="note">Свою стратегию можно проверить в <a href="tester.html">тестере</a> и отдать ИИ.</p>
+        <p class="note" id="botAbout">ИИ торгует на вашем демо-балансе и следит за 10 монетами: лонг зарабатывает на росте, шорт на падении. <b>Страницу можно закрыть.</b> Когда вы вернётесь, ИИ пройдёт пропущенное время по минутным котировкам и проведёт сделки, которые совершил бы без вас, до 90 дней. Чтобы он не торговал, остановите его: все позиции закроются.</p>
       </div>
       <div>
         <div class="figure num" id="botPnl">—</div>
@@ -192,12 +202,13 @@
   <p>Котировки Binance. Все сделки здесь виртуальные, с комиссией 0,1 %. Сигналы считаются автоматически и не являются инвестиционной рекомендацией: прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/common.js?v=11"></script>
-<script src="js/core.js?v=11"></script>
-<script src="js/nn.js?v=11"></script>
-<script src="js/chart.js?v=11"></script>
-<script src="js/search.js?v=11"></script>
-<script src="js/bot.js?v=11"></script>
-<script src="js/app.js?v=11"></script>
+<script src="js/common.js?v=12"></script>
+<script src="js/core.js?v=12"></script>
+<script src="js/nn.js?v=12"></script>
+<script src="js/chart.js?v=12"></script>
+<script src="js/script.js?v=12"></script>
+<script src="js/search.js?v=12"></script>
+<script src="js/bot.js?v=12"></script>
+<script src="js/app.js?v=12"></script>
 </body>
 </html>
