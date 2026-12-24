@@ -33,10 +33,11 @@ Choose "test" when the user wants something checked or changed, "answer" for que
 
 The script language is a subset of Pine Script v5, run by the page's own interpreter:
 - Signals are evaluated at candle close and market orders fill at the next open. Fee is 0.1 % per side. One position at a time, no leverage, no pyramiding, no partial exits; an opposite entry reverses the position.
-- Supported statements: assignments, var, :=, +=, tuples, if/else, for ... to, while, switch, user functions, the history operator [n], ternaries.
+- Supported statements: assignments, var, :=, +=, tuples, if/else, for ... to, for ... in over arrays, while, switch, user functions, the history operator [n], ternaries.
 - Supported functions: ${words.functions.join(', ')}.
+- Arrays: float[] and array<float> declarations, array.new<float>(), and method calls such as levels.push(x). No arrays inside arrays; an array.slice result is read-only. Lines, boxes and labels are not drawn, but their coordinates can be stored, read and changed.
 - Supported values: ${words.values.join(', ')}.
-- Not supported: request.security and any other timeframe or symbol, arrays, matrices, maps, types, methods, imports, for ... in, trailing arguments of strategy.exit, negative history offsets. When a pasted script uses these, rewrite it with supported features and say what changed in meaning.
+- Not supported: request.security and any other timeframe or symbol, matrices, maps, user types and user methods, imports, trailing arguments of strategy.exit, negative history offsets. When a pasted script uses these, rewrite it with supported features and say what changed in meaning.
 - A new script starts with //@version=5 and strategy("Title", overlay=true), enters with strategy.entry("Long", strategy.long) or strategy.entry("Short", strategy.short), and exits with strategy.close or strategy.exit. Indent blocks with four spaces.
 - Add plot(series, "Title") for the main indicator lines so that they show in the video; use a title in the user's language.
 

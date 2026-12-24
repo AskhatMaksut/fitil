@@ -8,7 +8,7 @@
 <title>Тестер стратегий: Фитиль</title>
 <meta name="description" content="Опишите стратегию словами или вставьте скрипт индикатора: проверка на истории Binance и показ сделок как видео.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v14' stroke='%231fa883' stroke-width='1.6'/%3E%3Crect x='4.5' y='4' width='7' height='7.5' fill='%231fa883'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header class="top">
@@ -104,7 +104,7 @@
       <summary>Что понимает тестер</summary>
       <p class="note">Словами: RSI, EMA и SMA, MACD, Боллинджер, Supertrend, стохастик, CCI, MFI, ADX, VWAP, объём, максимум и минимум за N свечей, рост или падение на N %, поглощение, молот, несколько свечей подряд. Условия соединяются через «и» и «или». Можно назвать монету, таймфрейм, период, стоп, тейк, трейлинг, безубыток и долю счёта, а потом уточнять: «добавь стоп 2 %», «теперь на ETH, 15 минут», «добавь фильтр: цена выше EMA 200».</p>
       <p class="note">Без ключа это разбор по правилам, а не языковая модель: свободный разговор он не поддержит. Поэтому перед результатом тестер пишет, как понял запрос. С ключом Claude API запрос читает языковая модель, словарь выше её не ограничивает.</p>
-      <p class="note">Скрипты: основная часть Pine Script 4–5 — функции ta.* и math.*, var, if, for, while, switch, свои функции, strategy.entry, close и exit, plotshape. Если в скрипте только линии, тестер сам берёт правило входа и пишет какое. Не поддерживаются другие таймфреймы (security), массивы, доборы и частичные выходы.</p>
+      <p class="note">Скрипты: основная часть Pine Script 4–5 — функции ta.* и math.*, var, if, for, while, switch, массивы, свои функции, strategy.entry, close и exit, plotshape. Если в скрипте только линии, тестер сам берёт правило входа и пишет какое. Не поддерживаются другие таймфреймы (security), свои типы (type, method), matrix и map, доборы и частичные выходы.</p>
     </details>
   </section>
 </main>
@@ -113,13 +113,13 @@
   <p>Котировки Binance. Сделки виртуальные: сигнал на закрытии свечи, сделка по открытию следующей, комиссия 0,1 % за вход и за выход, без плеча. Если свеча задела и стоп, и тейк, считается стоп. Прошлые результаты не обещают будущих.</p>
 </footer>
 
-<script src="js/common.js?v=9"></script>
-<script src="js/core.js?v=9"></script>
-<script src="js/chart.js?v=9"></script>
-<script src="js/script.js?v=9"></script>
-<script src="js/prompt.js?v=9"></script>
-<script src="js/ai.js?v=9"></script>
-<script src="js/replay.js?v=9"></script>
-<script src="js/tester.js?v=9"></script>
+<script src="js/common.js?v=10"></script>
+<script src="js/core.js?v=10"></script>
+<script src="js/chart.js?v=10"></script>
+<script src="js/script.js?v=10"></script>
+<script src="js/prompt.js?v=10"></script>
+<script src="js/ai.js?v=10"></script>
+<script src="js/replay.js?v=10"></script>
+<script src="js/tester.js?v=10"></script>
 </body>
 </html>

@@ -67,7 +67,7 @@
   }
 
   // ---------- дерево ----------
-  const TYPES = new Set(['var', 'varip', 'const', 'series', 'simple', 'input', 'float', 'int', 'bool', 'string', 'color', 'label', 'line', 'box', 'table']);
+  const TYPES = new Set(['var', 'varip', 'const', 'series', 'simple', 'input', 'float', 'int', 'bool', 'string', 'color', 'label', 'line', 'box', 'table', 'linefill', 'polyline', 'array']);
   const ASSIGN = new Set(['=', ':=', '+=', '-=', '*=', '/=', '%=']);
   function parse(toks) {
     let p = 0, uid = 0;
@@ -78,6 +78,20 @@
     const node = (type, x) => ({ type, id: ++uid, line: toks[Math.min(p, toks.length - 1)].line, ...x });
     const ident = () => (toks[p].k === 'id' ? toks[p++].v : fail(`ожидалось имя, а стоит ${show(toks[p])}`, toks[p].line));
 
+    /* Конец типа, который начинается с q: float, float[], array<float>. Не тип — тот же q. */
+    function typeEnd(q) {
+      const op = (n, v) => toks[n] && toks[n].k === 'op' && toks[n].v === v, from = q;
+      if (toks[q].k !== 'id' || !TYPES.has(toks[q].v)) return from;
+      const list = toks[q++].v === 'array';
+      if (op(q, '<')) { q = generic(q); if (q < 0) return from; } else if (list) return from;
+      if (op(q, '[') && op(q + 1, ']')) q += 2;
+      return toks[q] && toks[q].k === 'id' ? q : from;
+    }
+    function generic(q) { // <float> или <chart.point>
+      do { q++; if (!toks[q] || toks[q].k !== 'id') return -1; q++; } while (toks[q].k === 'op' && toks[q].v === '.');
+      return toks[q].k === 'op' && toks[q].v === '>' ? q + 1 : -1;
+    }
+
     function block() {
       if (toks[p].k === 'nl') p++;
       if (toks[p].k !== 'in') fail('ожидался блок с отступом', toks[p].line);
@@ -87,7 +101,7 @@
       return body;
     }
     const endLine = () => { if (toks[p].k === 'nl') p++; else if (toks[p].k !== 'out' && toks[p].k !== 'end') fail(`лишнее в строке: ${show(toks[p])}`, toks[p].line); };
-    const BLOCKY = new Set(['if', 'for', 'while', 'switch']);
+    const BLOCKY = new Set(['if', 'for', 'each', 'while', 'switch']);
 
     function statement() {
       const out = [];
@@ -118,7 +132,7 @@
         if (isFunction()) {
           const s = node('func', { name: ident(), params: [] }); need('(');
           while (!is(')')) {
-            while (TYPES.has(toks[p].v) && toks[p + 1].k === 'id') p++;
+            for (let q; (q = typeEnd(p)) !== p;) p = q;
             const a = { name: ident() }; if (eat('=')) a.def = expr();
             s.params.push(a); if (!eat(',')) break;
           }
@@ -128,7 +142,7 @@
           return s;
         }
         let q = p, keep = false;
-        while (toks[q].k === 'id' && TYPES.has(toks[q].v) && toks[q + 1].k === 'id') { if (toks[q].v.startsWith('var')) keep = true; q++; }
+        for (let r; (r = typeEnd(q)) !== q; q = r) if (toks[q].v === 'var' || toks[q].v === 'varip') keep = true;
         if (toks[q].k === 'id' && toks[q + 1].k === 'op' && ASSIGN.has(toks[q + 1].v)) {
           p = q; const name = ident(), op = toks[p++].v;
           return valueOf(node(op === '=' ? 'decl' : 'set', { name, op, keep }));
@@ -153,7 +167,12 @@
         return s;
       }
       if (is('for')) {
-        p++; if (is('[') || is('in', 1)) fail('цикл «for … in» не поддерживается', toks[p].line);
+        p++;
+        if (is('[') || is('in', 1)) {
+          const s = node('each', { names: [] });
+          if (eat('[')) { do s.names.push(ident()); while (eat(',')); need(']'); if (s.names.length !== 2) fail('в «for [номер, значение] in …» нужны два имени', s.line); } else s.names.push(ident());
+          need('in'); s.list = ternary(); s.body = block(); return s;
+        }
         const s = node('for', { name: ident() }); need('='); s.from = ternary(); need('to'); s.to = ternary(); if (eat('by')) s.by = ternary(); s.body = block(); return s;
       }
       if (is('while')) { p++; const s = node('while', { cond: ternary() }); s.body = block(); return s; }
@@ -181,19 +200,23 @@
       for (;;) { const op = LEVELS[l].find(o => is(o)); if (!op) return a; p++; a = node('bin', { op, a, b: binary(l + 1) }); }
     }
     function unary() { for (const op of ['-', '+', 'not']) if (eat(op)) return node('un', { op, a: unary() }); return postfix(); }
+    function callArgs() {
+      need('('); const args = [], named = Object.create(null);
+      while (!is(')')) {
+        if (toks[p].k === 'id' && is('=', 1)) { const n = ident(); p++; named[n] = expr(); } else args.push(expr());
+        if (!eat(',')) break;
+      }
+      need(')'); return { args, named };
+    }
     function postfix() {
       let e = primary();
       for (;;) {
         if (is('[')) { p++; const n = ternary(); need(']'); e = node('past', { a: e, n }); }
         else if (is('.') && e.type === 'name') { p++; e = node('name', { name: e.name + '.' + ident() }); }
-        else if (is('(') && e.type === 'name') {
-          p++; const args = [], named = Object.create(null);
-          while (!is(')')) {
-            if (toks[p].k === 'id' && is('=', 1)) { const n = ident(); p++; named[n] = expr(); } else args.push(expr());
-            if (!eat(',')) break;
-          }
-          need(')'); e = node('call', { name: e.name, args, named });
-        } else return e;
+        else if (is('.') && toks[p + 1].k === 'id' && is('(', 2)) { p++; const m = ident(); e = node('method', { a: e, m, ...callArgs() }); }
+        else if (is('<') && e.type === 'name' && /^(array|matrix|map)\.new$/.test(e.name) && generic(p) > 0) p = generic(p);
+        else if (is('(') && e.type === 'name') e = node('call', { name: e.name, ...callArgs() });
+        else return e;
       }
     }
     function primary() {
@@ -279,6 +302,57 @@
   const date = f => (t => f(new Date(t)));
   const DATE = { year: date(d => d.getUTCFullYear()), month: date(d => d.getUTCMonth() + 1), dayofmonth: date(d => d.getUTCDate()), dayofweek: date(d => d.getUTCDay() + 1), hour: date(d => d.getUTCHours()), minute: date(d => d.getUTCMinutes()), second: date(d => d.getUTCSeconds()) };
 
+  // ---------- массивы, линии и боксы ----------
+  const MAX_LIST = 100000, OPS_MAX = 6e7;
+  const work = (n, line) => { const was = R.ops; R.ops += n; if (R.ops > OPS_MAX || ((was ^ R.ops) > 1e6 && Date.now() - R.t0 > 20000)) fail('скрипт выполняется слишком долго: проверьте циклы и размер массивов или возьмите период покороче', line); };
+  class List { constructor(a, part) { this.a = a; this.part = part; work(a.length >> 1); } toString() { return '[' + this.a.map(show).join(', ') + ']'; } }
+  class Shape { constructor(kind, x) { this.kind = kind; Object.assign(this, x); } toString() { return this.kind; } }
+  const show = x => (isNa(x) ? 'NaN' : String(x));
+  const cheap = x => { if (!(x instanceof List)) fail(isNa(x) ? 'массив ещё не создан' : 'здесь нужен массив'); return x.a; };
+  const list = x => { const a = cheap(x); work(a.length >> 3); return a; };
+  const edit = x => { const a = cheap(x); if (x.part) fail('менять часть массива (array.slice) нельзя, сделайте копию через array.copy'); return a; };
+  const item = x => (x instanceof List || Array.isArray(x) ? fail('массив внутри массива не поддерживается') : x === undefined ? N : x);
+  const room = a => { if (a.length >= MAX_LIST) fail(`в массиве может быть не больше ${MAX_LIST} значений`); };
+  const place = (a, i, end = 0) => { const n = Math.trunc(i), j = n < 0 ? n + a.length : n; if (!(j >= 0 && j < a.length + end)) fail(`в массиве ${a.length} знач., а запрошен номер ${show(i)} (счёт идёт с нуля)`); return j; };
+  const nums = x => list(x).filter(ok), up = (p, q) => (p < q ? -1 : p > q ? 1 : 0), sorted = x => nums(x).sort(up);
+  const mean = a => (a.length ? a.reduce((p, q) => p + q, 0) / a.length : N);
+  const spread = (a, biased = true) => { const m = mean(a), d = a.length - (truthy(biased) ? 0 : 1); return d > 0 ? a.reduce((p, q) => p + (q - m) ** 2, 0) / d : N; };
+  const created = (n = 0, v = N) => { n = Math.trunc(n); if (!(n >= 0 && n <= MAX_LIST)) fail(`размер массива должен быть от 0 до ${MAX_LIST}`); return new List(new Array(n).fill(item(v))); };
+  const ends = (x, last) => { const a = cheap(x); return a.length ? a[last ? a.length - 1 : 0] : fail('массив пустой'); };
+  const falling = o => o === 'order.descending' || o === false;
+  /* Место значения в упорядоченном массиве: первое не меньше v. */
+  const lower = (a, v) => { let l = 0, h = a.length; while (l < h) { const m = (l + h) >> 1; if (a[m] < v) l = m + 1; else h = m; } return l; };
+  const LIST = {
+    new: ['size,initial_value', (s, n, v) => created(n, v)], from: ['', (s, ...a) => new List(a.map(item))],
+    size: ['id', (s, x) => cheap(x).length], get: ['id,index', (s, x, i) => { const a = cheap(x); return a[place(a, i)]; }], set: ['id,index,value', (s, x, i, v) => { const a = edit(x); a[place(a, i)] = item(v); }],
+    push: ['id,value', (s, x, v) => { const a = edit(x); room(a); a.push(item(v)); }], unshift: ['id,value', (s, x, v) => { const a = edit(x); room(a); a.unshift(item(v)); }], insert: ['id,index,value', (s, x, i, v) => { const a = edit(x); room(a); a.splice(place(a, i, 1), 0, item(v)); }],
+    pop: ['id', (s, x) => (ends(x), edit(x).pop())], shift: ['id', (s, x) => (ends(x), edit(x).shift())], remove: ['id,index', (s, x, i) => { const a = edit(x); return a.splice(place(a, i), 1)[0]; }], clear: ['id', (s, x) => { edit(x).length = 0; }],
+    first: ['id', (s, x) => ends(x)], last: ['id', (s, x) => ends(x, true)], copy: ['id', (s, x) => new List([...list(x)])],
+    concat: ['id1,id2', (s, x, y) => { const a = edit(x), b = list(y); if (a.length + b.length > MAX_LIST) fail(`в массиве может быть не больше ${MAX_LIST} значений`); x.a = a.concat(b); work(x.a.length >> 1); return x; }],
+    slice: ['id,index_from,index_to', (s, x, i, j) => { const a = list(x), p = place(a, i, 1), q = place(a, j, 1); if (p > q) fail('начало среза больше конца'); return new List(a.slice(p, q), true); }],
+    fill: ['id,value,index_from,index_to', (s, x, v, i = 0, j) => { const a = edit(x); a.fill(item(v), place(a, i, 1), isNa(j) ? a.length : place(a, j, 1)); }],
+    join: ['id,separator', (s, x, d = ',') => list(x).map(show).join(String(d)).slice(0, 4096)], reverse: ['id', (s, x) => { edit(x).reverse(); }],
+    sort: ['id,order', (s, x, o) => { const a = edit(x); work(a.length); a.sort((p, q) => (isNa(p) ? (isNa(q) ? 0 : 1) : isNa(q) ? -1 : falling(o) ? up(q, p) : up(p, q))); }],
+    sort_indices: ['id,order', (s, x, o) => { const a = list(x); work(a.length); return new List(a.map((v, i) => i).sort((p, q) => (falling(o) ? up(a[q], a[p]) : up(a[p], a[q])))); }],
+    includes: ['id,value', (s, x, v) => list(x).includes(v)], indexof: ['id,value', (s, x, v) => list(x).indexOf(v)], lastindexof: ['id,value', (s, x, v) => list(x).lastIndexOf(v)],
+    max: ['id,nth', (s, x, n = 0) => { const a = n ? sorted(x) : nums(x); return n ? a[a.length - 1 - n] ?? N : a.length ? a.reduce((p, q) => (q > p ? q : p)) : N; }], min: ['id,nth', (s, x, n = 0) => { const a = n ? sorted(x) : nums(x); return n ? a[n] ?? N : a.length ? a.reduce((p, q) => (q < p ? q : p)) : N; }],
+    sum: ['id', (s, x) => nums(x).reduce((p, q) => p + q, 0)], avg: ['id', (s, x) => mean(nums(x))], range: ['id', (s, x) => { const a = sorted(x); return a.length ? a[a.length - 1] - a[0] : N; }],
+    median: ['id', (s, x) => { const a = sorted(x), n = a.length; return !n ? N : n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2; }],
+    mode: ['id', (s, x) => { let best = N, most = 0, run = 0, was; for (const v of sorted(x)) { run = v === was ? run + 1 : 1; was = v; if (run > most) { most = run; best = v; } } return best; }],
+    variance: ['id,biased', (s, x, b) => spread(nums(x), b)], stdev: ['id,biased', (s, x, b) => Math.sqrt(spread(nums(x), b))],
+    covariance: ['id1,id2,biased', (s, x, y, b = true) => { const p = list(x), q = list(y), n = Math.min(p.length, q.length), mx = mean(p.slice(0, n)), my = mean(q.slice(0, n)), d = n - (truthy(b) ? 0 : 1); let r = 0; for (let i = 0; i < n; i++) r += (p[i] - mx) * (q[i] - my); return d > 0 ? r / d : N; }],
+    standardize: ['id', (s, x) => { const a = list(x), m = mean(nums(x)), d = Math.sqrt(spread(nums(x))); return new List(a.map(v => (d ? (v - m) / d : 1))); }], abs: ['id', (s, x) => new List(list(x).map(v => Math.abs(v)))],
+    percentile_linear_interpolation: ['id,percentage', (s, x, p) => { const a = sorted(x), q = p / 100 * a.length - 0.5; if (!a.length || !(p >= 0 && p <= 100)) return N; const i = Math.max(0, Math.min(a.length - 1, q)), l = Math.floor(i); return a[l] + (i - l) * ((a[l + 1] ?? a[l]) - a[l]); }],
+    percentile_nearest_rank: ['id,percentage', (s, x, p) => { const a = sorted(x); return a.length && p >= 0 && p <= 100 ? a[Math.max(0, Math.ceil(p / 100 * a.length) - 1)] : N; }],
+    percentrank: ['id,index', (s, x, i) => { const a = list(x), v = a[place(a, i)]; return a.length < 2 ? N : 100 * (nums(x).filter(q => q <= v).length - 1) / (a.length - 1); }],
+    binary_search: ['id,val', (s, x, v) => { const a = list(x), i = lower(a, v); return a[i] === v ? i : -1; }], binary_search_leftmost: ['id,val', (s, x, v) => { const a = list(x), i = lower(a, v); return a[i] === v ? i : i - 1; }],
+    binary_search_rightmost: ['id,val', (s, x, v) => { const a = list(x); let i = lower(a, v); if (a[i] !== v) return i; while (a[i + 1] === v) i++; return i; }],
+    every: ['id', (s, x) => list(x).every(truthy)], some: ['id', (s, x) => list(x).some(truthy)]
+  };
+  /* Линии, боксы и подписи не рисуются, но скрипты хранят в них уровни: поля можно читать и менять. */
+  const FIELDS = { line: ['x1', 'y1', 'x2', 'y2'], box: ['left', 'top', 'right', 'bottom'], label: ['x', 'y', 'text'] };
+  const PAIRS = { line: { set_xy1: ['x1', 'y1'], set_xy2: ['x2', 'y2'] }, box: { set_lefttop: ['left', 'top'], set_rightbottom: ['right', 'bottom'] }, label: { set_xy: ['x', 'y'] } };
+
   /* Функции: [имена параметров, исполнение(состояние вызова, аргументы…)]. */
   const B = {
     'ta.sma': ['source,length', T.sma], 'ta.ema': ['source,length', T.ema], 'ta.rma': ['source,length', T.rma], 'ta.wma': ['source,length', T.wma], 'ta.hma': ['source,length', T.hma], 'ta.vwma': ['source,length', T.vwma],
@@ -321,6 +395,17 @@
   B['math.pow'] = ['base,exponent', (s, x, y) => x ** y];
   for (const f of ['int', 'float', 'bool', 'string', 'source', 'time', 'timeframe', 'price', 'color', 'text_area', 'session', 'symbol', 'enum']) B['input.' + f] = ['defval,title', (s, x) => x];
   for (const f in DATE) B[f] = ['time', (s, t) => DATE[f](t)];
+  for (const f in LIST) B['array.' + f] = LIST[f];
+  for (const t of ['float', 'int', 'bool', 'string', 'color', 'line', 'label', 'box', 'table', 'linefill']) B['array.new_' + t] = LIST.new;
+  for (const t in FIELDS) {
+    const its = x => x instanceof Shape && x.kind === t;
+    if (t !== 'label') B[t + '.new'] = [FIELDS[t].join(), (s, ...a) => new Shape(t, Object.fromEntries(FIELDS[t].map((n, i) => [n, a[i] === undefined ? N : a[i]])))];
+    for (const n of FIELDS[t]) { B[`${t}.get_${n}`] = ['id', (s, o) => (its(o) ? o[n] : N)]; B[`${t}.set_${n}`] = ['id,' + n, (s, o, v) => { if (its(o)) o[n] = v; }]; }
+    for (const f in PAIRS[t]) { const [p, q] = PAIRS[t][f]; B[`${t}.${f}`] = ['id,x,y', (s, o, x, y) => { if (its(o)) { o[p] = x; o[q] = y; } }]; }
+    B[t + '.copy'] = ['id', (s, o) => (its(o) ? new Shape(t, o) : N)];
+  }
+  B['line.get_price'] = ['id,x', (s, o, x) => (o instanceof Shape && o.kind === 'line' ? (o.x2 === o.x1 ? N : o.y1 + (o.y2 - o.y1) * (x - o.x1) / (o.x2 - o.x1)) : N)];
+  B['str.split'] = ['string,separator', (s, x, d) => new List(String(x).split(String(d)).slice(0, MAX_LIST))]; B['str.tonumber'] = ['string', (s, x) => (String(x).trim() ? Number(x) : N)];
   for (const f in B) if (typeof B[f][0] === 'string') B[f][0] = B[f][0] ? B[f][0].split(',') : [];
 
   /* Значения без скобок: [как посчитать, есть ли история через [n]]. */
@@ -335,6 +420,7 @@
   };
   for (const f in DATE) V[f] = () => DATE[f](R.k[R.i].t);
   V['ta.tr'] = V.tr = () => T.tr();
+  for (const t of ['line.all', 'box.all', 'label.all', 'table.all', 'linefill.all']) V[t] = () => new List([]);
   const STATEFUL = { 'ta.vwap': s => T.vwap(s, bar(ser.hlc3)), 'ta.obv': s => { const c = R.k[R.i], p = R.i ? R.k[R.i - 1].c : c.c; return T.cum(s, Math.sign(c.c - p) * c.v); }, 'ta.accdist': s => { const c = R.k[R.i]; return T.cum(s, c.h === c.l ? 0 : ((c.c - c.l) - (c.h - c.c)) / (c.h - c.l) * c.v); } };
   STATEFUL.vwap = STATEFUL['ta.vwap']; STATEFUL.obv = STATEFUL['ta.obv'];
   const NAMES = /^(color|shape|location|size|plot|hline|display|format|scale|position|barmerge|extend|xloc|yloc|label|line|box|text|font|strategy|input|order|dayofweek|alert|currency|session|syminfo)\./;
@@ -355,7 +441,7 @@
     plotchar: [['series', 'title', 'char', 'location', 'color', 'transp', 'offset', 'text'], (id, a, x) => mark(id, truthy(a.series), [a.text, a.title, x.hint], a)],
     alertcondition: [['condition', 'title', 'message'], (id, a, x) => mark(id, truthy(a.condition), [a.title, a.message, x.hint], a)],
     alert: [['message', 'freq'], (id, a) => mark(id, true, [a.message], a)],
-    'label.new': [['x', 'y', 'text', 'xloc', 'yloc', 'color', 'style'], (id, a) => mark(id, true, [a.text], a)],
+    'label.new': [['x', 'y', 'text', 'xloc', 'yloc', 'color', 'style'], (id, a) => { mark(id, true, [a.text], a); return new Shape('label', { x: a.x, y: a.y, text: a.text }); }],
     'strategy.entry': [['id', 'direction', 'qty', 'limit', 'stop', 'oca_name', 'oca_type', 'comment', 'when', 'long'], (id, a) => { if (R.b && on(a)) R.b.entry(a.id, side(a), a.limit, a.stop); }],
     'strategy.order': [['id', 'direction', 'qty', 'limit', 'stop', 'oca_name', 'oca_type', 'comment', 'when', 'long'], (id, a) => { if (R.b && on(a)) R.b.entry(a.id, side(a), a.limit, a.stop); }],
     'strategy.close': [['id', 'comment', 'qty', 'qty_percent', 'alert_message', 'immediately', 'when'], (id, a) => { if (R.b && on(a) && a.comment !== false) R.b.close(a.id); }],
@@ -388,8 +474,9 @@
     const inner = sc => ({ vars: new Map(), up: sc, fn: sc.fn });
     const declare = (sc, name) => { if (!sc.vars.has(name)) sc.vars.set(name, sc.fn.size++); return sc.vars.get(name); };
     const frame = (f, v) => (v.fn === G ? R.g : f);
-    const guard = line => { if (++R.ops > 2e7) fail('скрипт выполняется слишком долго, проверьте циклы', line); };
+    const guard = line => work(1, line);
     const BREAK = {}, CONTINUE = {};
+    let acts = 0; // сколько разобрано вызовов, которые что-то меняют или могут остановить скрипт: массивы, заявки, метки
 
     function body(list, sc) {
       const fs = list.map(s => stat(s, sc)), n = fs.length;
@@ -403,7 +490,7 @@
           if (sc !== top) fail('функции можно объявлять только на верхнем уровне', s.line);
           const fn = { size: 0, hist: new Set(), params: s.params }, isc = { vars: new Map(), up: top, fn };
           fn.slots = s.params.map(a => declare(isc, a.name)); fn.defs = s.params.map(a => a.def && comp(a.def, top));
-          fn.run = body(s.body, isc); funcs.set(s.name, fn); return () => N;
+          const was = acts; fn.run = body(s.body, isc); fn.acts = acts > was; acts = was; funcs.set(s.name, fn); return () => N;
         }
         case 'decl': {
           const e = comp(s.value, sc, s.name), slot = declare(sc, s.name), id = s.id;
@@ -443,9 +530,12 @@
         case 'name': return name(e, sc);
         case 'list': { const fs = e.items.map(x => comp(x, sc)); return f => fs.map(g => g(f)); }
         case 'un': { const a = comp(e.a, sc); return e.op === '-' ? f => -a(f) : e.op === 'not' ? f => !truthy(a(f)) : a; }
-        case 'bin': { const a = comp(e.a, sc), b = comp(e.b, sc), op = BIN[e.op]; return f => { const x = a(f), y = b(f); return op(x, y); }; }
-        // обе ветви считаются всегда: индикаторам внутри них нужны все свечи подряд
-        case 'cond': { const c = comp(e.c, sc), a = comp(e.a, sc, hint), b = comp(e.b, sc, hint); return f => { const q = truthy(c(f)), x = a(f), y = b(f); return q ? x : y; }; }
+        case 'bin': { const a = comp(e.a, sc), was = acts, b = comp(e.b, sc), op = BIN[e.op]; if (acts > was && (e.op === 'and' || e.op === 'or')) return e.op === 'and' ? f => truthy(a(f)) && truthy(b(f)) : f => truthy(a(f)) || truthy(b(f)); return f => { const x = a(f), y = b(f); return op(x, y); }; }
+        // обе ветви считаются всегда: индикаторам внутри них нужны все свечи подряд. Ветвь с массивом или меткой — только выбранная
+        case 'cond': {
+          const c = comp(e.c, sc), n0 = acts, a = comp(e.a, sc, hint), n1 = acts, b = comp(e.b, sc, hint), la = n1 > n0, lb = acts > n1;
+          return f => { const q = truthy(c(f)), x = q || !la ? a(f) : N, y = !q || !lb ? b(f) : N; return q ? x : y; };
+        }
         case 'past': {
           const n = comp(e.n, sc), id = e.id, back = q => { if (q < 0) fail('нельзя заглядывать в будущее: число в [ ] должно быть не меньше нуля', e.line); return R.i - Math.round(q); };
           const own = e.a.type === 'name' && find(sc, e.a.name);
@@ -471,14 +561,43 @@
             return r;
           };
         }
+        case 'each': {
+          const src = comp(e.list, sc), q = inner(sc), slots = e.names.map(n => declare(q, n)), run = body(e.body, q), two = slots.length > 1;
+          return f => {
+            const x = src(f); let r = N; if (!(x instanceof List)) fail('после «in» нужен массив', e.line);
+            for (let i = 0; i < x.a.length; i++) { guard(e.line); if (two) f.v[slots[0]] = i; f.v[slots[two ? 1 : 0]] = x.a[i]; const v = run(f); if (v === BREAK) break; if (v !== CONTINUE) r = v; }
+            return r;
+          };
+        }
         case 'while': { const c = comp(e.cond, sc), run = body(e.body, inner(sc)); return f => { let r = N; while (truthy(c(f))) { guard(e.line); const v = run(f); if (v === BREAK) break; if (v !== CONTINUE) r = v; } return r; }; }
         case 'call': return call(e, sc, hint);
+        case 'method': return method(e, comp(e.a, sc), e.m, sc);
       }
       return fail('не удалось разобрать выражение', e.line);
     }
     const label = e => (!e ? '' : e.type === 'name' ? e.name : e.type === 'cond' ? label(e.c) : e.type === 'bin' ? label(e.a) || label(e.b) : e.type === 'un' || e.type === 'past' ? label(e.a) : '');
+    const located = (e, fn) => f => { try { return fn(f); } catch (x) { if (x instanceof ScriptError && !x.line) throw new ScriptError(x.message, e.line); throw x; } };
+    /* Вызов через точку: уровни.push(x), линия.get_y1(). Что стоит слева, известно только во время работы. */
+    function method(e, self, m, sc) {
+      acts++;
+      const ways = Object.create(null), args = e.args.map(a => comp(a, sc)), named = Object.keys(e.named).map(n => [n, comp(e.named[n], sc)]); let any = false;
+      for (const t of ['array', 'line', 'box', 'label']) {
+        const w = B[`${t}.${m}`]; if (!w || m.startsWith('new') || m === 'from') continue;
+        const at = named.map(([n]) => w[0].indexOf(n)); if (at.includes(-1)) continue;
+        any = true; ways[t] = [w[1], at];
+      }
+      const draw = /^(set_|delete$|cell|merge_cells$|clear$)/.test(m);
+      if (!any && !draw) fail(`функция «.${m}» не поддерживается`, e.line);
+      const st = e.id;
+      return located(e, f => {
+        const x = self(f), v = args.map(a => a(f)), t = x instanceof List ? 'array' : x instanceof Shape ? x.kind : null, w = t && ways[t];
+        if (!w) { if (t === 'array' || (!t && ways.array && !ways.line && !ways.box && !ways.label)) fail(t ? `у массива нет функции «${m}»` : 'массив ещё не создан'); return N; }
+        named.forEach(([, g], i) => { v[w[1][i] - 1] = g(f); });
+        const r = w[0](f.st[st] || (f.st[st] = {}), x, ...v); return r === undefined ? N : r;
+      });
+    }
     function call(e, sc, hint) {
-      const id = e.id, at = fn => f => { try { return fn(f); } catch (x) { if (x instanceof ScriptError && !x.line) throw new ScriptError(x.message, e.line); throw x; } };
+      const id = e.id, at = fn => located(e, fn);
       if (e.name === 'indicator' || e.name === 'study' || e.name === 'strategy') {
         const c = q => (q && q.type === 'const' ? q.v : undefined);
         info.title = String(c(e.args[0]) || c(e.named.title) || ''); const o = c(e.named.overlay) ?? (e.name !== 'strategy' || e.args.length < 4 ? c(e.args[2]) : undefined); info.overlay = typeof o === 'boolean' ? o : null;
@@ -487,6 +606,7 @@
       }
       const own = funcs.get(e.name);
       if (own) {
+        if (own.acts) acts++;
         const names = own.params.map(a => a.name);
         for (const n in e.named) if (!names.includes(n)) fail(`у функции «${e.name}» нет параметра «${n}»`, e.line);
         if (e.args.length > names.length) fail(`у функции «${e.name}» меньше параметров`, e.line);
@@ -498,32 +618,35 @@
         };
       }
       if (SPECIAL[e.name]) {
-        info.calls.add(e.name);
+        info.calls.add(e.name); acts++;
         const [params, run] = SPECIAL[e.name], got = [];
         e.args.forEach((a, i) => { if (params[i]) got.push([params[i], comp(a, sc)]); else comp(a, sc); });
         for (const n in e.named) got.push([n, comp(e.named[n], sc)]);
         if (e.name.startsWith('strategy.') && got.some(([n]) => n === 'qty' || n === 'qty_percent')) warns.add('Размер сделки берётся из настроек, частичные выходы не учитываются.');
         if (got.some(([n]) => /^trail_/.test(n))) warns.add('Трейлинг из strategy.exit не поддерживается: задайте его в поле «Трейлинг».');
         const x = { hint: label(e.args[0] || e.named.series || e.named.condition) };
-        return at(f => { const a = {}; for (const [n, g] of got) a[n] = g(f); run(id, a, x); return N; });
+        return at(f => { const a = {}; for (const [n, g] of got) a[n] = g(f); const r = run(id, a, x); return r === undefined ? N : r; });
       }
-      if (DRAW.test(e.name)) {
+      const dot = e.name.lastIndexOf('.'), left = dot > 0 && !B[e.name] && !DRAW.test(e.name) && find(sc, e.name.slice(0, dot));
+      if (left) return method(e, name({ ...e, name: e.name.slice(0, dot) }, sc), e.name.slice(dot + 1), sc);
+      if (DRAW.test(e.name) && !B[e.name]) {
         const fs = [...e.args, ...Object.values(e.named)].map(a => comp(a, sc)); return f => { for (const g of fs) g(f); return N; };
       }
       if (e.name === 'security' || e.name.startsWith('request.')) fail('данные с других таймфреймов и монет (security) не поддерживаются', e.line);
-      if (/^(array|matrix|map)\./.test(e.name)) fail(`массивы («${e.name}») не поддерживаются`, e.line);
+      if (/^(matrix|map)\./.test(e.name)) fail(`таблицы значений matrix и map («${e.name}») не поддерживаются`, e.line);
       const key = [e.name, 'math.' + e.name, 'ta.' + e.name, 'str.' + e.name].find(n => B[n]);
       if (!key) fail(`функция «${e.name}» не поддерживается`, e.line);
+      if (/^(array|line|box|label)\./.test(key)) acts++;
       const [params, run] = B[key], args = e.args.map(a => comp(a, sc));
       for (const n in e.named) {
         const i = params.indexOf(n);
-        if (i >= 0) args[i] = comp(e.named[n], sc); else if (!key.startsWith('input')) fail(`у «${e.name}» нет параметра «${n}»`, e.line);
+        if (i >= 0) args[i] = comp(e.named[n], sc); else if (/^(line|box)\.new$/.test(key)) comp(e.named[n], sc); else if (!key.startsWith('input')) fail(`у «${e.name}» нет параметра «${n}»`, e.line);
       }
       for (let i = 0; i < args.length; i++) if (!args[i]) args[i] = () => undefined;
-      if (params.length && !args.length && !/^(ta\.(tr|vwap)|input.*)$/.test(key)) fail(`у «${e.name}» не хватает параметров`, e.line);
+      if (params.length && !args.length && !/^(ta\.(tr|vwap)|input.*|array\.new.*|(line|box)\.new)$/.test(key)) fail(`у «${e.name}» не хватает параметров`, e.line);
       const [a, b, c, d] = args;
       const go = args.length === 1 ? (f, s) => run(s, a(f)) : args.length === 2 ? (f, s) => run(s, a(f), b(f)) : args.length === 3 ? (f, s) => run(s, a(f), b(f), c(f)) : args.length === 4 ? (f, s) => run(s, a(f), b(f), c(f), d(f)) : (f, s) => run(s, ...args.map(g => g(f)));
-      return at(f => go(f, f.st[id] || (f.st[id] = {})));
+      return at(f => { const r = go(f, f.st[id] || (f.st[id] = {})); return r === undefined ? N : r; });
     }
     const main = body(tree, top);
     return { main, G, globals, info, warns, source: src };
@@ -535,7 +658,7 @@
     let dec = 0; for (const c of k.slice(-300)) { const s = String(c.c), d = s.includes('e-') ? 8 : (s.split('.')[1] || '').length; if (d > dec) dec = d; }
     const boolVars = [...prog.globals].filter(([n]) => kindOf(n)).map(([n, slot]) => ({ name: n, slot, kind: kindOf(n), at: [], bool: true }));
     const prev = R, t0 = Date.now();
-    R = { k, i: 0, g: newFrame(), frames: [], ops: 0, tick: 10 ** -dec, tf, name, b: broker, plots: new Map(), lines: new Map(), marks: new Map() };
+    R = { k, i: 0, g: newFrame(), frames: [], ops: 0, t0, tick: 10 ** -dec, tf, name, b: broker, plots: new Map(), lines: new Map(), marks: new Map() };
     R.frames.push([prog.G, R.g]);
     try {
       for (let i = 0; i < k.length; i++) {
